@@ -33,7 +33,7 @@ ok(/\.board\[data-board-skin="wood"\][^{]*\{[^}]*board-skin-wood\.png/.test(css)
 ok(css.includes('.board[data-board-skin="neon"] .sq.dark') && css.includes('.board[data-board-skin="neon"] .sq.light'), 'неоновые плитки выровнены по клеткам 8×8');
 ok(!fs.existsSync(new URL('../public/img/board-mark-crack.svg', import.meta.url))
   && !fs.existsSync(new URL('../public/img/board-mark-doodle.svg', import.meta.url)), 'прежние отдельные накладки удалены');
-ok(sw.includes("const STATIC_CACHE = 'sega-static-v152'"), 'кэш статики повышен до v152');
-ok(api.includes("const BUILD = 'pkg3-158'") && app.includes("const BUILD = 'pkg3-158'"), 'BUILD совпадает в клиенте и на сервере');
+ok(sw.includes("const STATIC_CACHE = 'sega-static-v154'"), 'кэш статики повышен до v154');
+ok(api.includes("const BUILD = 'pkg3-160'") && app.includes("const BUILD = 'pkg3-160'"), 'BUILD совпадает в клиенте и на сервере');
 ok(pkg.scripts.test.includes('node test/boardskins158.mjs'), 'проверка скинов включена в npm test');
 console.log(`\n  ИТОГ: ${good} ✓, провалов нет\n`);
