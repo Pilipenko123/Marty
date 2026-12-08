@@ -23,15 +23,17 @@ const gdocs = require('./gdocs.js');   // pkg3-131: документы Google в
 const mussearch = require('./mussearch.js');   // pkg3-97: поиск треков с прямыми ссылками по выбранным сайтам
 const musstream = require('./musstream.js');   // pkg3-101: запасной путь звука — поток через сервер
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
+const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-158';
+const BUILD = 'pkg3-160';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 
 function createApi(store, opts = {}) {
+  const qwenService = opts.qwen || qwenApi.createQwenService();
   const STORAGE_LIMIT = Number(opts.storageLimit || process.env.STORAGE_LIMIT || 250 * MB);
   // pkg3-141: 30 дней вместо 60. Украденная сессия не должна жить два месяца,
   // а человек, который заходит раз в отпуск, всё равно продлевает её входом.
@@ -680,6 +682,16 @@ function createApi(store, opts = {}) {
   // ------------------------------------------------------------- ответы
   const J = (status, json, headers) => ({ status, json, headers });
   const E = (status, msg) => ({ status, json: { error: msg } });
+  const qwenFailure = error => {
+    const allowed = new Set([400, 401, 402, 403, 404, 409, 413, 415, 422, 429, 500, 502, 503, 504]);
+    const status = error && (error.notConfigured || error.configInvalid || error.freeQuotaGuardRequired) ? 503
+      : allowed.has(Number(error && error.statusCode)) ? Number(error.statusCode) : 502;
+    const body = { error: String(error && error.message || 'Запрос Qwen API не выполнен').slice(0, 500) };
+    if (error && error.code) body.code = String(error.code).slice(0, 100);
+    if (error && error.traceId) body.traceId = String(error.traceId).slice(0, 120);
+    if (error && Number(error.retryAfter) > 0) body.retryAfter = Math.min(3600, Number(error.retryAfter));
+    return J(status, body);
+  };
   // pkg3-140: помним, чем закончилась последняя отправка письма. Владелец должен
   // видеть «почта не работает» без нажатия кнопки проверки — иначе он узнаёт об
   // этом только от человека, который ждёт письмо, которого не будет.
@@ -4898,6 +4910,35 @@ function createApi(store, opts = {}) {
     // ------------------------------------------------ администратор мессенджера
     if (pathname.startsWith('/api/admin/')) {
       if (!me.isAdmin) return E(403, 'Только для администратора');
+
+      // pkg3-160: собственный Qwen API-интерфейс. Ключ только в окружении сервера.
+      if (pathname === '/api/admin/qwen/status' && method === 'GET') {
+        return J(200, qwenService.status());
+      }
+      if (pathname === '/api/admin/qwen/models' && method === 'GET') {
+        if (throttle('qwen-models:' + me.id, 20)) return E(429, 'Список моделей Qwen запрашивали слишком часто');
+        try { return J(200, await qwenService.models(true)); }
+        catch (error) { return qwenFailure(error); }
+      }
+      if (pathname === '/api/admin/qwen/chat' && method === 'POST') {
+        if (throttle('qwen-chat:' + me.id, 20)) return E(429, 'Слишком много запросов Qwen API; попробуйте позже');
+        const body = req.body || {}, messages = body.messages;
+        if (typeof body.model !== 'string' || !body.model.trim() || body.model.length > 160
+          || !/^[\p{L}\p{N}._:/-]+$/u.test(body.model.trim())
+          || !Array.isArray(messages) || messages.length < 1 || messages.length > 40) {
+          return E(400, 'Проверьте модель и историю чата (от 1 до 40 сообщений)');
+        }
+        let total = 0;
+        for (const item of messages) {
+          if (!item || !['user', 'assistant'].includes(item.role) || typeof item.content !== 'string') return E(400, 'Некорректное сообщение');
+          const content = item.content.trim();
+          if (!content || content.length > 12000) return E(400, 'Сообщение пустое или длиннее 12 000 символов');
+          total += content.length;
+          if (total > 48000) return E(400, 'История запроса превышает 48 000 символов');
+        }
+        try { return J(200, await qwenService.chat({ model: body.model, messages })); }
+        catch (error) { return qwenFailure(error); }
+      }
 
       if (pathname === '/api/admin/code' && method === 'POST') {
         const b = req.body;

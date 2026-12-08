@@ -88,7 +88,7 @@ console.log('  1. Старые записи базы');
 console.log('\n  2. Сервер: права, бан, запрет приглашать');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sega-adm-'));
 const BAN_MS = 1500;
-const env = { STORE: 'file', DATA_DIR: dir, HOST: '127.0.0.1', HTTPS: '', PRESENCE_EVERY: '0', NEW_INVITE_DELAY: '0', BAN_MS: String(BAN_MS) };
+const env = { STORE: 'file', DATA_DIR: dir, HOST: '127.0.0.1', HTTPS: '', PRESENCE_EVERY: '0', NEW_INVITE_DELAY: '0', BAN_MS: String(BAN_MS), DASHSCOPE_API_KEY: '', QWEN_FREE_QUOTA_ONLY: '' };
 const A = up(await freePort(), env);
 await waitReady(A.base);
 
@@ -118,6 +118,18 @@ async function register(c, inviter) {
 r = await register(g1C, admin);
 ok(r.status === 200, 'первый участник зарегистрировался');
 const g1 = r.d.token, g1Id = r.d.user.id;
+r = await call(A.base, '/api/admin/qwen/status', {}, g1);
+ok(r.status === 403, 'не-администратору закрыт статус Qwen API');
+r = await call(A.base, '/api/admin/qwen/models', {}, g1);
+ok(r.status === 403, 'не-администратору закрыт список моделей Qwen');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: 'fake', messages: [{ role: 'user', content: 'test' }] } }, g1);
+ok(r.status === 403, 'не-администратору закрыта отправка платного запроса Qwen');
+r = await call(A.base, '/api/admin/qwen/status', {}, admin);
+ok(r.status === 200 && r.d.configured === false, 'администратор видит, что Qwen API пока не настроен (ключ не раскрывается)');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: '', messages: [{ role: 'user', content: 'тест' }] } }, admin);
+ok(r.status === 400, 'сервер отклоняет пустую модель до обращения к Qwen API');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: 'qwen-plus', messages: [{ role: 'user', content: 'тест' }] } }, admin);
+ok(r.status === 503 && /Free Quota Only/.test(r.d.error), 'сервер блокирует даже валидный Qwen-запрос без режима защиты от платных списаний');
 r = await register(g2C, g1);
 ok(r.status === 200, 'второй участник зарегистрировался');
 const g2 = r.d.token, g2Id = r.d.user.id;

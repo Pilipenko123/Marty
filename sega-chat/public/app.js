@@ -8,7 +8,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 // метка выпуска: видна в настройках и в журнале, чтобы всегда знать, что стоит в облаке
-const BUILD = 'pkg3-158';
+const BUILD = 'pkg3-160';
 /* pkg3-80: звук игр — модуль public/game-sound.js (синтез кодом, Web Audio).
    pkg3-81: одиннадцать правок владельца — карта не выделяется пальцем, «Далее»
    ждёт нажатия, находки пишутся прямо на карте, звук просыпается после сна
@@ -507,17 +507,20 @@ async function api(path, opts = {}) {
   if (opts.body !== undefined && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   if (opts.body) headers['Content-Type'] = 'application/json';
   if (S.token) headers['Authorization'] = 'Bearer ' + S.token;
+  const noRetry = opts.retry === false;
+  const fetchOptions = Object.assign({}, opts); delete fetchOptions.retry;
   const timeout = Number(opts.timeout || 25000);   // «висящий» запрос обрываем и пробуем ещё раз
   const attempt = async () => {
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), timeout);
     try {
-      return await fetch(BASE + path, Object.assign({}, opts, { headers, signal: ac.signal }));
+      return await fetch(BASE + path, Object.assign({}, fetchOptions, { headers, signal: ac.signal }));
     } finally { clearTimeout(t); }
   };
   let res;
   try { res = await attempt(); }
   catch (e) {
+    if (noRetry) throw e; // платные запросы нельзя автоматически повторять после неоднозначного обрыва
     S.loadNote = 'соединение медленно — повторяю запрос…';
     res = await attempt();
   }
@@ -532,6 +535,8 @@ async function api(path, opts = {}) {
     const err = new Error(data.error || 'Ошибка запроса');
     err.code = data.code || null;
     err.until = data.until || 0;
+    err.retryAfter = Number(data.retryAfter) || 0;
+    err.traceId = data.traceId || '';
     // pkg3-59: бан по жалобе — показываем честное уведомление и выходим
     if (data.code === 'banned') banNotice(data);
     throw err;
@@ -8057,6 +8062,8 @@ async function createCoinsGame() {
 }
 
 function renderRail() {
+  const qwenMenuItem = $('#pm-qwen');
+  if (qwenMenuItem) qwenMenuItem.classList.toggle('hidden', !(S.me && S.me.isAdmin));
   const flt = S.railFilter.toLowerCase();
   const chats = S.chats
     .filter(c => !peerIsHiddenAlias(c))   // pkg3-62: слитая учётка не двоится в списке
@@ -10047,7 +10054,395 @@ $('#plus-menu').addEventListener('click', e => {
   if (act === 'music') return openMusic();   // pkg3-87: плашка прямо в первом меню
   if (act === 'disk') return driveConnectAsk();   // pkg3-124: подключить свой диск
   if (act === 'foldsync') return window.openFolderSync && window.openFolderSync();   // pkg3-154
+  if (act === 'qwen' && S.me && S.me.isAdmin) return openQwenChat(); // pkg3-160
 });
+
+// pkg3-160: собственный текстовый интерфейс к Qwen API. История остаётся только
+// в браузере, зашифрованная уникальным приватным ключом текущего пользователя.
+const QWEN_HISTORY_KEY = 'sega.qwen.history.v1';
+const QWEN_IDB_NAME = 'sega-qwen-history';
+let qwenChats = [];
+let qwenActiveChatId = '';
+let qwenActiveBranchId = '';
+let qwenMessages = [];
+let qwenSelectedModel = '';
+let qwenCandidateModel = '';
+let qwenHistoryLoaded = false;
+let qwenStoreCipher = null;
+let qwenDbPromise = null;
+let qwenBusy = false;
+let qwenApiConfigured = false;
+let qwenFreeQuotaGuard = false;
+function qwenId() { return 'qw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9); }
+function qwenStorageCipher() {
+  if (qwenStoreCipher) return Promise.resolve(qwenStoreCipher);
+  if (!S.privRaw || !subtle) return Promise.resolve(null);
+  return subtle.digest('SHA-256', S.privRaw).then(raw =>
+    subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])
+  ).then(key => (qwenStoreCipher = key)).catch(() => null);
+}
+function qwenOpenDb() {
+  if (qwenDbPromise) return qwenDbPromise;
+  qwenDbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('IndexedDB недоступна')); return; }
+    const req = indexedDB.open(QWEN_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('history')) req.result.createObjectStore('history');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Не удалось открыть локальную историю'));
+  }).catch(error => { qwenDbPromise = null; throw error; });
+  return qwenDbPromise;
+}
+async function qwenReadPackedHistory() {
+  try {
+    const db = await qwenOpenDb();
+    const value = await new Promise((resolve, reject) => {
+      const req = db.transaction('history', 'readonly').objectStore('history').get('main');
+      req.onsuccess = () => resolve(req.result || '');
+      req.onerror = () => reject(req.error || new Error('Не удалось прочитать историю'));
+    });
+    if (value) return value;
+  } catch (_) {}
+  try { return localStorage.getItem(QWEN_HISTORY_KEY) || ''; } catch (_) { return ''; }
+}
+async function qwenWritePackedHistory(packed) {
+  try {
+    const db = await qwenOpenDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('history', 'readwrite');
+      tx.objectStore('history').put(packed, 'main');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error('Не удалось сохранить локальную историю'));
+      tx.onabort = () => reject(tx.error || new Error('Сохранение локальной истории отменено'));
+    });
+    try { localStorage.removeItem(QWEN_HISTORY_KEY); } catch (_) {}
+    return true;
+  } catch (_) {
+    try { localStorage.setItem(QWEN_HISTORY_KEY, packed); return true; }
+    catch (_) { return false; }
+  }
+}
+function qwenCleanMessages(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(m => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
+    .map(m => ({ role: m.role, content: m.content.slice(0, 60000) })).slice(-40);
+}
+function qwenCreateBranch(label, model, messages, parentId, kind) {
+  return { id: qwenId(), label: String(label || 'Сессия').slice(0, 80), model: String(model || '').slice(0, 160),
+    messages: qwenCleanMessages(messages), parentId: parentId || '', kind: kind === 'branch' ? 'branch' : 'session', updatedAt: Date.now() };
+}
+function qwenCreateChat(title, model) {
+  const chat = { id: qwenId(), title: String(title || 'Новый чат').slice(0, 80), updatedAt: Date.now(), branches: [], activeBranchId: '' };
+  const branch = qwenCreateBranch('Сессия 1', model, [], '', 'session');
+  chat.branches.push(branch); chat.activeBranchId = branch.id;
+  qwenChats.unshift(chat);
+  qwenSetActive(chat.id, branch.id);
+  return chat;
+}
+function qwenCurrentChat() { return qwenChats.find(c => c.id === qwenActiveChatId) || null; }
+function qwenCurrentBranch() {
+  const chat = qwenCurrentChat();
+  return chat && (chat.branches || []).find(b => b.id === qwenActiveBranchId) || null;
+}
+function qwenSyncActive() {
+  const chat = qwenCurrentChat(), branch = qwenCurrentBranch();
+  if (!chat || !branch) return;
+  branch.messages = qwenMessages;
+  branch.model = qwenSelectedModel;
+  branch.updatedAt = Date.now();
+  chat.activeBranchId = branch.id;
+  chat.updatedAt = Date.now();
+  const first = qwenMessages.find(m => m.role === 'user' && m.content.trim());
+  if (first && (!chat.title || chat.title === 'Новый чат')) chat.title = first.content.trim().replace(/\s+/g, ' ').slice(0, 64);
+}
+function qwenSetActive(chatId, branchId) {
+  let chat = qwenChats.find(c => c.id === chatId);
+  if (!chat) chat = qwenChats[0] || qwenCreateChat('Новый чат', qwenCandidateModel);
+  if (!Array.isArray(chat.branches)) chat.branches = [];
+  let branch = chat.branches.find(b => b.id === branchId) || chat.branches.find(b => b.id === chat.activeBranchId) || chat.branches[0];
+  if (!branch) {
+    branch = qwenCreateBranch('Сессия 1', qwenCandidateModel, [], '', 'session');
+    chat.branches.push(branch);
+  }
+  qwenActiveChatId = chat.id;
+  qwenActiveBranchId = branch.id;
+  chat.activeBranchId = branch.id;
+  qwenMessages = branch.messages;
+  qwenSelectedModel = branch.model || '';
+  qwenCandidateModel = qwenSelectedModel || qwenCandidateModel || '';
+}
+async function qwenLoadHistory() {
+  if (qwenHistoryLoaded) return;
+  qwenHistoryLoaded = true;
+  try {
+    const packed = await qwenReadPackedHistory();
+    const key = await qwenStorageCipher();
+    if (packed && key) {
+      const saved = await decryptJSON(key, packed);
+      if (saved && Array.isArray(saved.chats)) {
+        qwenChats = saved.chats.filter(c => c && typeof c.id === 'string')
+          .map(c => ({ id: c.id, title: String(c.title || 'Новый чат').slice(0, 80), updatedAt: Number(c.updatedAt) || 0,
+            activeBranchId: String(c.activeBranchId || ''),
+            branches: (Array.isArray(c.branches) ? c.branches : []).filter(b => b && typeof b.id === 'string')
+              .map(b => ({ id: b.id, label: String(b.label || 'Сессия').slice(0, 80), model: String(b.model || '').slice(0, 160),
+                messages: qwenCleanMessages(b.messages), parentId: String(b.parentId || ''),
+                kind: b.kind === 'branch' ? 'branch' : 'session', updatedAt: Number(b.updatedAt) || 0 }))
+          })).filter(c => c.branches.length).slice(0, 50);
+        const selected = qwenChats.find(c => c.id === saved.activeChatId) || qwenChats[0];
+        if (selected) qwenSetActive(selected.id, saved.activeBranchId || selected.activeBranchId);
+      } else if (saved && Array.isArray(saved.messages)) {
+        // pkg3-160 single-thread history migration.
+        const chat = qwenCreateChat('Новый чат', typeof saved.model === 'string' ? saved.model : '');
+        qwenMessages = qwenCleanMessages(saved.messages);
+        qwenSelectedModel = typeof saved.model === 'string' ? saved.model : '';
+        chat.branches[0].messages = qwenMessages; chat.branches[0].model = qwenSelectedModel;
+        qwenSyncActive();
+      }
+    }
+  } catch (_) { /* зашифрованная история — локальный best-effort кэш */ }
+  if (!qwenChats.length) qwenCreateChat('Новый чат', '');
+}
+async function qwenSaveHistory() {
+  qwenSyncActive();
+  try {
+    const key = await qwenStorageCipher();
+    if (!key) return false;
+    const packed = await encryptJSON(key, {
+      activeChatId: qwenActiveChatId, activeBranchId: qwenActiveBranchId,
+      chats: qwenChats.map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, activeBranchId: c.activeBranchId,
+        branches: c.branches.map(b => ({ id: b.id, label: b.label, model: b.model, parentId: b.parentId, kind: b.kind,
+          updatedAt: b.updatedAt, messages: qwenCleanMessages(b.messages) })) }))
+    });
+    return await qwenWritePackedHistory(packed);
+  } catch (_) { return false; }
+}
+function qwenRenderMessages() {
+  const box = $('#qwen-messages');
+  if (!box) return;
+  box.innerHTML = qwenMessages.length ? qwenMessages.map(m =>
+    `<article class="qwen-message ${m.role === 'assistant' ? 'assistant' : 'user'}"><b>${m.role === 'assistant' ? 'Qwen' : 'Вы'}</b><div>${escapeHtml(m.content)}</div></article>`
+  ).join('') : '<div class="qwen-empty">Задайте вопрос — ответ появится здесь.</div>';
+  box.scrollTop = box.scrollHeight;
+  const chat = qwenCurrentChat(), branch = qwenCurrentBranch();
+  const label = $('#qwen-current-model');
+  if (label) label.textContent = 'В этой ветке: ' + (branch && branch.model || 'модель не выбрана');
+  const chatSelect = $('#qwen-chat-select'), branchSelect = $('#qwen-branch-select');
+  if (chatSelect && chat) chatSelect.value = chat.id;
+  if (branchSelect && branch) branchSelect.value = branch.id;
+}
+function qwenRenderThreads() {
+  const chatSelect = $('#qwen-chat-select'), branchSelect = $('#qwen-branch-select');
+  if (chatSelect) {
+    chatSelect.innerHTML = qwenChats.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.title || 'Новый чат')}</option>`).join('');
+    if (qwenActiveChatId) chatSelect.value = qwenActiveChatId;
+  }
+  const chat = qwenCurrentChat();
+  if (branchSelect && chat) {
+    branchSelect.innerHTML = chat.branches.map(b =>
+      `<option value="${escapeHtml(b.id)}">${b.kind === 'branch' ? '↳ ' : ''}${escapeHtml(b.label)}${b.model ? ' · ' + escapeHtml(b.model) : ''}</option>`
+    ).join('');
+    branchSelect.value = qwenActiveBranchId;
+  }
+  const model = $('#qwen-model');
+  if (model && qwenCandidateModel) model.value = qwenCandidateModel;
+  qwenRenderMessages();
+}
+function qwenRequestContext(extra) {
+  const rows = qwenMessages.concat(extra || []), picked = [];
+  let chars = 0;
+  for (let i = rows.length - 1; i >= 0 && picked.length < 40; i--) {
+    const row = rows[i], size = String(row.content || '').length;
+    if (size > 12000 || chars + size > 48000) break;
+    picked.unshift({ role: row.role, content: row.content });
+    chars += size;
+  }
+  return picked;
+}
+function qwenSetBusy(value) {
+  qwenBusy = !!value;
+  for (const id of ['qwen-chat-select', 'qwen-branch-select', 'qwen-new-chat', 'qwen-new-session', 'qwen-new-branch', 'qwen-model', 'qwen-reload-models', 'qwen-clear']) {
+    const el = $('#' + id); if (el) el.disabled = qwenBusy;
+  }
+  const send = $('#qwen-send'), ack = $('#qwen-cost-ack');
+  if (send) send.disabled = qwenBusy || !qwenApiConfigured || !qwenFreeQuotaGuard || !qwenSelectedModel || !ack || !ack.checked;
+}
+function qwenRenderModelOptions(models) {
+  const select = $('#qwen-model');
+  if (!select) return;
+  select.innerHTML = models.length ? models.map(m =>
+    `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name || m.id)}${m.owned_by ? ' · ' + escapeHtml(m.owned_by) : ''}</option>`
+  ).join('') : '<option value="">нет доступных моделей</option>';
+  const branch = qwenCurrentBranch();
+  if (branch && !branch.model && models.length) {
+    branch.model = models[0].id; qwenSelectedModel = branch.model;
+  }
+  if (!qwenCandidateModel || !models.some(m => m.id === qwenCandidateModel)) {
+    qwenCandidateModel = qwenSelectedModel && models.some(m => m.id === qwenSelectedModel)
+      ? qwenSelectedModel : (models[0] ? models[0].id : '');
+  }
+  select.value = qwenCandidateModel;
+  qwenRenderThreads();
+}
+function qwenOpenNewChat() {
+  qwenSyncActive();
+  const chat = qwenCreateChat('Новый чат', qwenCandidateModel || qwenSelectedModel);
+  qwenRenderThreads(); qwenSaveHistory();
+  const status = $('#qwen-status'); if (status) status.textContent = 'Создан новый чат. Выберите модель и отправьте сообщение.';
+  return chat;
+}
+function qwenOpenNewBranch(withContext) {
+  const chat = qwenCurrentChat(), parent = qwenCurrentBranch();
+  if (!chat || !parent) return;
+  qwenSyncActive();
+  const number = chat.branches.length + 1;
+  const model = qwenCandidateModel || qwenSelectedModel;
+  const prefix = withContext ? 'Подчат ' : 'Сессия ';
+  const messages = withContext ? qwenMessages.map(m => ({ role: m.role, content: m.content })) : [];
+  const branch = qwenCreateBranch(prefix + number, model, messages, parent.id, withContext ? 'branch' : 'session');
+  chat.branches.push(branch);
+  qwenSetActive(chat.id, branch.id);
+  if (model) qwenCandidateModel = model;
+  qwenRenderThreads(); qwenSaveHistory();
+  const status = $('#qwen-status');
+  if (status) status.textContent = withContext
+    ? 'Создан подчат с копией текущего контекста. История будет отправляться выбранной модели заново и может увеличить расход.'
+    : 'Создана новая пустая сессия в этом чате; лимиты Qwen на аккаунте не сбрасываются.';
+}
+async function openQwenChat() {
+  if (!S.me || !S.me.isAdmin) return;
+  if (qwenBusy) { toast('Предыдущий запрос Qwen ещё выполняется', true); return; }
+  await qwenLoadHistory();
+  modal('Qwen · чат в SEGA-CHAT', `
+    <div class="qwen-chat">
+      <div class="qwen-thread-controls">
+        <label for="qwen-chat-select">Чат</label>
+        <select id="qwen-chat-select" aria-label="Чат Qwen"></select>
+        <button type="button" class="mini" id="qwen-new-chat">новый чат</button>
+        <label for="qwen-branch-select">Сессия / подчат</label>
+        <select id="qwen-branch-select" aria-label="Сессия или подчат"></select>
+        <button type="button" class="mini" id="qwen-new-session">новая сессия</button>
+        <button type="button" class="mini" id="qwen-new-branch">подчат с контекстом</button>
+      </div>
+      <div class="qwen-controls">
+        <label for="qwen-model">Модель для новой сессии / подчата</label>
+        <select id="qwen-model" aria-label="Модель Qwen API"><option value="">получаю список…</option></select>
+        <span class="tiny muted" id="qwen-current-model"></span>
+        <button type="button" class="mini" id="qwen-reload-models">обновить модели</button>
+        <button type="button" class="mini danger" id="qwen-clear">очистить эту сессию</button>
+      </div>
+      <p class="hint qwen-notice" id="qwen-status">Проверяю подключение…</p>
+      <div class="qwen-messages" id="qwen-messages" role="log" aria-live="polite"></div>
+      <form class="qwen-compose" id="qwen-form">
+        <textarea id="qwen-prompt" maxlength="12000" rows="3" placeholder="Напишите сообщение…" aria-label="Сообщение для Qwen"></textarea>
+        <button type="submit" class="primary" id="qwen-send" disabled>Отправить</button>
+      </form>
+      <label class="qwen-cost-ack"><input id="qwen-cost-ack" type="checkbox"> Подтверждаю отправку следующего запроса; без бесплатной квоты возможна оплата.</label>
+      <p class="tiny muted qwen-disclosure">Это отдельный Qwen API, не веб-чат Qwen; данные передаются Alibaba Cloud Model Studio и не защищены сквозным шифрованием SEGA-CHAT. История хранится в этом браузере в зашифрованном виде. Перед настройкой включите Free Quota Only для используемой модели в консоли Alibaba Cloud, иначе после исчерпания квоты может начаться платный pay-as-you-go. Бесплатный режим в консоли и флаг сервера обязательны; лимиты аккаунта не сбрасываются новой сессией.</p>
+    </div>`, { cls: 'qwen-modal' });
+  qwenRenderThreads();
+  const modelSelect = $('#qwen-model'), status = $('#qwen-status');
+  const loadModels = async () => {
+    const reload = $('#qwen-reload-models');
+    reload.disabled = true; modelSelect.innerHTML = '<option value="">получаю список…</option>';
+    try {
+      const config = await api('/api/admin/qwen/status');
+      qwenApiConfigured = !!config.configured;
+      qwenFreeQuotaGuard = !!config.freeQuotaOnly;
+      if (!qwenApiConfigured) {
+        modelSelect.innerHTML = '<option value="">API не настроен</option>';
+        status.textContent = config.configError || 'На сервере не задан DASHSCOPE_API_KEY. Задайте ключ Model Studio в окружении сервера; при необходимости укажите региональный QWEN_API_BASE_URL. Ключ не вводите в чат.';
+        qwenSetBusy(false);
+        return;
+      }
+      const response = await api('/api/admin/qwen/models', { timeout: 65000 });
+      const models = response.models || [];
+      qwenRenderModelOptions(models);
+      status.textContent = !qwenFreeQuotaGuard
+        ? 'Ключ подключён, но отправка закрыта. Включите Free Quota Only для модели в консоли Alibaba Cloud и задайте QWEN_FREE_QUOTA_ONLY=1 на сервере.'
+        : (models.length ? `Подключено в режиме бесплатной квоты. Доступно моделей: ${models.length}.` : 'Qwen API не вернул доступных моделей.');
+      await qwenSaveHistory();
+    } catch (e) {
+      qwenApiConfigured = false;
+      modelSelect.innerHTML = '<option value="">не удалось загрузить</option>';
+      qwenFreeQuotaGuard = false;
+      status.textContent = (e.message || 'Не удалось получить список моделей Qwen.')
+        + (e.code ? ' (' + e.code + ')' : '') + (e.traceId ? ' · код запроса: ' + e.traceId : '');
+    } finally { reload.disabled = false; qwenSetBusy(false); }
+  };
+  $('#qwen-chat-select').addEventListener('change', async () => {
+    qwenSyncActive();
+    const chat = qwenChats.find(c => c.id === $('#qwen-chat-select').value);
+    if (!chat) return;
+    qwenSetActive(chat.id, chat.activeBranchId);
+    qwenRenderThreads(); await qwenSaveHistory();
+  });
+  $('#qwen-branch-select').addEventListener('change', async () => {
+    qwenSyncActive();
+    qwenSetActive(qwenActiveChatId, $('#qwen-branch-select').value);
+    qwenRenderThreads(); await qwenSaveHistory();
+  });
+  $('#qwen-new-chat').addEventListener('click', qwenOpenNewChat);
+  $('#qwen-new-session').addEventListener('click', () => qwenOpenNewBranch(false));
+  $('#qwen-new-branch').addEventListener('click', () => qwenOpenNewBranch(true));
+  modelSelect.addEventListener('change', () => {
+    qwenCandidateModel = modelSelect.value;
+    const branch = qwenCurrentBranch();
+    status.textContent = 'Модель текущей ветки: ' + (branch && branch.model || 'не выбрана')
+      + '. Новая сессия или подчат будут созданы с выбранной моделью.';
+  });
+  $('#qwen-reload-models').addEventListener('click', loadModels);
+  $('#qwen-cost-ack').addEventListener('change', qwenSetBusy.bind(null, false));
+  $('#qwen-clear').addEventListener('click', async () => {
+    if (!qwenMessages.length || !confirm('Очистить сообщения только в этой сессии? Остальные чаты и подчаты останутся.')) return;
+    qwenMessages = [];
+    qwenSyncActive(); qwenRenderThreads(); await qwenSaveHistory();
+  });
+  $('#qwen-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const prompt = $('#qwen-prompt'), button = $('#qwen-send'), ack = $('#qwen-cost-ack'), text = prompt.value.trim();
+    if (!text || !qwenApiConfigured || !qwenSelectedModel || !ack.checked || button.disabled || qwenBusy) return;
+    const next = { role: 'user', content: text };
+    const messages = qwenRequestContext(next);
+    if (!messages.length || messages[messages.length - 1].content !== text) {
+      status.textContent = 'Сообщение слишком длинное для отправки вместе с текущей историей. Создайте новую сессию или сократите текст.';
+      return;
+    }
+    // One explicit confirmation is required for every Qwen API request.
+    ack.checked = false;
+    qwenMessages.push(next); qwenSyncActive(); qwenRenderThreads();
+    prompt.value = ''; prompt.disabled = true; button.textContent = 'отвечаю…'; qwenSetBusy(true);
+    status.textContent = 'Жду ответ Qwen…';
+    try {
+      const response = await api('/api/admin/qwen/chat', {
+        method: 'POST', timeout: 70000, retry: false,
+        body: { model: qwenSelectedModel, messages }
+      });
+      qwenMessages.push({ role: 'assistant', content: response.content });
+      qwenSyncActive(); status.textContent = 'Ответ получен.';
+      await qwenSaveHistory(); qwenRenderThreads();
+    } catch (error) {
+      qwenMessages.pop(); qwenSyncActive(); qwenRenderThreads(); prompt.value = text;
+      let detail = error.message || 'Не удалось получить ответ Qwen.';
+      if (error.code === 'AllocationQuota.FreeTierOnly' || error.code === 'Throttling.AllocationQuota') {
+        detail += ' Квота Qwen исчерпана или модель недоступна на бесплатном режиме; проверьте Free Quota Only и остаток квоты в консоли.';
+      } else if (error.code === 'organization_model_restricted' || error.code === 'model_not_allowed') {
+        detail += ' Выберите модель, разрешённую для вашего workspace.';
+      }
+      if (error.retryAfter) detail += ' Повторите не раньше чем через ' + error.retryAfter + ' с.';
+      if (error.traceId) detail += ' Код запроса: ' + error.traceId + '.';
+      status.textContent = detail;
+    } finally { prompt.disabled = false; button.textContent = 'Отправить'; qwenSetBusy(false); prompt.focus(); }
+  });
+  $('#qwen-prompt').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault(); $('#qwen-form').requestSubmit();
+    }
+  });
+  loadModels();
+  setTimeout(() => { const input = $('#qwen-prompt'); if (input) input.focus(); }, 50);
+}
+
 document.addEventListener('click', e => {
   if (!e.target.closest('#plus-menu') && !e.target.closest('#btn-plus')) plusMenu(false);
 });
@@ -11533,6 +11928,7 @@ function modal(title, html, opts) {
   md.classList.remove('dsk-modal');
   md.classList.remove('dsk-view');
   md.classList.remove('sync-modal');   // pkg3-154
+  md.classList.remove('qwen-modal');  // pkg3-160
   if (opts && opts.cls) md.classList.add(opts.cls);
   // pkg3-114: высоты, посчитанные числом для плеера на телефоне, другим окнам не нужны
   const bx = md.querySelector('.modal-box'), bd = md.querySelector('.modal-body');
@@ -11833,6 +12229,7 @@ $('#btn-admin').addEventListener('click', async () => {
   renderAdminUsers();
   initBackups();
   renderMemory();
+  initAdminVpn();
 
   $('#ad-users').addEventListener('click', async e => {
     const b = e.target.closest('button[data-id]'); if (!b) return;
