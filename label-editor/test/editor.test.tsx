@@ -81,3 +81,29 @@ describe('editor object workflow',()=>{
   expect((container.querySelector('.edit-object') as HTMLElement).style.width).not.toBe('');
  });
 });
+
+describe('GS1-128 workflow',()=>{
+ it('validates, previews, inserts, reopens, edits and undoes a vector symbol',async()=>{
+  const {container}=render(<App/>);
+  fireEvent.click(screen.getByRole('button',{name:/^GS1-128/}));
+  expect(await screen.findByText(/Проверка данных пройдена/,{}, {timeout:10000})).toBeTruthy();
+  const input=screen.getByLabelText('Значение AI 01') as HTMLInputElement;
+  fireEvent.change(input,{target:{value:'09506000134353'}});
+  expect((await screen.findByRole('alert')).textContent).toMatch(/контрольн/i);
+  expect((screen.getByRole('button',{name:'Добавить на лист'}) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(input,{target:{value:'09506000134352'}});
+  await screen.findByText(/Проверка данных пройдена/);
+  fireEvent.click(screen.getByRole('button',{name:'Добавить на лист'}));
+  expect(container.querySelectorAll('.edit-object .barcode-graphic rect').length).toBeGreaterThan(20);
+  fireEvent.doubleClick(container.querySelector('.edit-object')!);
+  expect((screen.getByLabelText('Значение AI 01') as HTMLInputElement).value).toBe('09506000134352');
+  expect(await screen.findByText(/Проверка данных пройдена/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Добавить AI'}));
+  fireEvent.change(screen.getByLabelText('Значение AI 10'),{target:{value:'A1'}});
+  expect(await screen.findByText(/Проверка данных пройдена/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить изменения'}));
+  expect(container.querySelector('.edit-object .barcode-graphic')?.getAttribute('aria-label')).toContain('(10)A1');
+  fireEvent.click(screen.getByTitle('Отменить (Ctrl+Z)'));
+  expect(container.querySelector('.edit-object .barcode-graphic')?.getAttribute('aria-label')).not.toContain('(10)');
+  }, 15000);
+});

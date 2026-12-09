@@ -1,3 +1,5 @@
+import { barcodeObjectValid } from './barcode.ts';
+import type { Gs1Field } from './barcode.ts';
 export const VERSION = 1;
 export type Resource = { id: string; name: string; kind: 'pdf' | 'image'; data: string; original?: string };
 export type Background = { resourceId: string; pdfPage?: number; x: number; y: number; width: number; height: number; locked: boolean; crop: { top: number; right: number; bottom: number; left: number } };
@@ -7,7 +9,8 @@ export type TextObject = ObjectBase & { type:'text'; role:TextRole; text:string;
 export type RectObject = ObjectBase & { type:'rect'; fill:string; stroke:string; strokeWidth:number };
 export type LineObject = ObjectBase & { type:'line'; color:string; strokeWidth:number };
 export type ImageObject = ObjectBase & { type:'image'; resourceId:string };
-export type LabelObject = TextObject | RectObject | LineObject | ImageObject;
+export type BarcodeObject = ObjectBase & { type:'barcode'; fields:Gs1Field[]; xDimension:number; barHeight:number; showText:boolean; fontSize:number };
+export type LabelObject = TextObject | RectObject | LineObject | ImageObject | BarcodeObject;
 export type Page = { id: string; name: string; width: number; height: number; background: Background | null; objects: LabelObject[] };
 export type Project = { format: 'labelproj'; version: 1; name: string; pages: Page[]; resources: Resource[] };
 export const id = () => crypto.randomUUID();
@@ -42,6 +45,8 @@ export function validateProject(value: unknown): Project {
         if (!color(o.fill) || !color(o.stroke) || typeof o.strokeWidth !== 'number' || !Number.isFinite(o.strokeWidth) || o.strokeWidth < 0 || o.strokeWidth > 20) throw Error('Некорректный прямоугольник.');
       } else if (o.type === 'line') {
         if (!color(o.color) || typeof o.strokeWidth !== 'number' || !Number.isFinite(o.strokeWidth) || o.strokeWidth <= 0 || o.strokeWidth > 20) throw Error('Некорректная линия.');
+      } else if (o.type === 'barcode') {
+        if (!barcodeObjectValid(o) || o.x < 0 || o.y < 0 || o.x+o.width > page.width+0.000001 || o.y+o.height > page.height+0.000001) throw Error('Некорректный штрихкод GS1-128 или его размеры и положение.');
       } else if (o.type === 'image') {
         if (!p.resources.some(r => r.id === o.resourceId && r.kind === 'image')) throw Error('Изображение объекта не найдено.');
       } else throw Error('Неподдерживаемый тип объекта.');
