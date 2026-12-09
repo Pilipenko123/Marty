@@ -1,0 +1,4 @@
+import type { Project } from './model';
+const db = () => new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('kontur-label-editor', 1); r.onupgradeneeded = () => r.result.createObjectStore('state'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+export async function store(project: Project) { const d=await db(); return new Promise<void>((resolve,reject)=>{ const tx=d.transaction('state','readwrite'); tx.objectStore('state').put(project,'autosave'); tx.oncomplete=()=>{ d.close(); resolve(); }; tx.onerror=()=>{d.close(); reject(tx.error);}; }); }
+export async function restore(): Promise<unknown> { const d=await db(); return new Promise((resolve,reject)=>{ const tx=d.transaction('state','readonly'); const r=tx.objectStore('state').get('autosave'); r.onsuccess=()=>resolve(r.result); r.onerror=()=>reject(r.error); tx.oncomplete=()=>d.close(); }); }

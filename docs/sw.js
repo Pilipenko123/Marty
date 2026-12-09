@@ -1,0 +1,5 @@
+const CACHE = 'label-editor-' + "WyIuLyIsIi4vaW5kZXguaHRtbCIsIi4vYXNzZXRzL3BkZi53b3JrZXIubWluLXlhdFpJT015Lm1qcyIsIi4vYXNzZXRzL2luZGV4LUJ3TEJUd0lzLmNzcyIsIi4vYXNzZXRzL2luZGV4LURCMFY5cUQwLmpzIl0=";
+const FILES = ["./","./index.html","./assets/pdf.worker.min-yatZIOMy.mjs","./assets/index-BwLBTwIs.css","./assets/index-DB0V9qD0.js"];
+self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('label-editor-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener('fetch', e => { if(e.request.method === 'GET' && new URL(e.request.url).origin === self.location.origin) e.respondWith(fetch(e.request).catch(() => caches.match(e.request))); });
