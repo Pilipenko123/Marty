@@ -70,16 +70,33 @@ describe('editor object workflow',()=>{
   fireEvent.click(screen.getByTitle('Отменить (Ctrl+Z)'));
   expect((container.querySelector('.edit-object') as HTMLElement).style.left).toBe(original);
  });
- it('supports date role, exact coordinates, and aspect ratio',()=>{
+ it('supports exact coordinates and aspect ratio',()=>{
   const {container}=render(<App/>);
-  fireEvent.click(screen.getByRole('button',{name:/^Дата/}));
-  expect((screen.getByLabelText('СОДЕРЖИМОЕ') as HTMLTextAreaElement).value).toMatch(/^\d{4}\.\d{2}$/);
+  fireEvent.click(screen.getByRole('button',{name:/^Текст/}));
   fireEvent.click(screen.getByLabelText('Сохранять пропорции'));
   const width=screen.getByLabelText('ШИРИНА') as HTMLInputElement;
   fireEvent.change(width,{target:{value:'100'}});fireEvent.blur(width);
   expect((screen.getByLabelText('ВЫСОТА') as HTMLInputElement).value).toBe('20');
   expect((container.querySelector('.edit-object') as HTMLElement).style.width).not.toBe('');
  });
+ it('uses wheel on the board to zoom and keeps Shift+wheel for scrolling',()=>{
+  const {container}=render(<App/>);const board=container.querySelector('.board')!;const scale=screen.getByTitle('Масштаб 100%');
+  fireEvent.click(scale);expect(scale.textContent).toBe('100%');
+  fireEvent.wheel(board,{deltaY:-100});expect(scale.textContent).toBe('110%');
+  fireEvent.wheel(board,{deltaY:100});expect(scale.textContent).toBe('100%');
+  fireEvent.wheel(board,{deltaY:-100,shiftKey:true});expect(scale.textContent).toBe('100%');
+ });
+ it('adjusts text size via mouse buttons, keyboard and typed values',()=>{
+  const {container}=render(<App/>);fireEvent.click(screen.getByRole('button',{name:/^Текст/}));
+  const size=screen.getByLabelText('РАЗМЕР') as HTMLInputElement;
+  fireEvent.click(screen.getByRole('button',{name:'Увеличить размер'}));expect(size.value).toBe('13');
+  expect((container.querySelector('.object-text') as HTMLElement).style.fontSize).not.toBe('');
+  fireEvent.click(screen.getByRole('button',{name:'Уменьшить размер'}));expect(size.value).toBe('12');
+  fireEvent.change(size,{target:{value:'20'}});fireEvent.blur(size);expect(size.value).toBe('20');
+  fireEvent.keyDown(size,{key:'ArrowUp'});expect(size.value).toBe('21');
+  expect(screen.queryByRole('button',{name:/^Дата/})).toBeNull();expect(screen.queryByRole('button',{name:/^Номер партии/})).toBeNull();expect(screen.queryByRole('button',{name:/^Серийный номер/})).toBeNull();
+ });
+
 });
 
 describe('GS1-128 workflow',()=>{
@@ -106,4 +123,14 @@ describe('GS1-128 workflow',()=>{
   fireEvent.click(screen.getByTitle('Отменить (Ctrl+Z)'));
   expect(container.querySelector('.edit-object .barcode-graphic')?.getAttribute('aria-label')).not.toContain('(10)');
   }, 15000);
+ it('shows valid preview for a code too large for the page and enlarges only by explicit action',async()=>{
+  const {container}=render(<App/>);fireEvent.click(screen.getByRole('button',{name:/^GS1-128/}));await screen.findByText(/Проверка данных пройдена/);
+  fireEvent.click(screen.getByRole('button',{name:'Добавить AI'}));fireEvent.change(screen.getByLabelText('Значение AI 10'),{target:{value:'ABC123'}});
+  fireEvent.change(screen.getByLabelText('Выбрать добавляемый AI'),{target:{value:'17'}});fireEvent.click(screen.getByRole('button',{name:'Добавить AI'}));fireEvent.change(screen.getByLabelText('Значение AI 17'),{target:{value:'270531'}});
+  expect((await screen.findByRole('alert')).textContent).toContain('не помещается');expect(container.querySelector('.barcode-preview-image svg')).toBeTruthy();
+  expect(screen.getByText(/105 × 148 ММ/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Увеличить лист и добавить'}));expect(container.querySelector('.edit-object .barcode-graphic')).toBeTruthy();
+  fireEvent.click(screen.getByTitle('Отменить (Ctrl+Z)'));expect(container.querySelector('.edit-object')).toBeNull();expect(screen.getByText(/105 × 148 ММ/)).toBeTruthy();
+ },15000);
+
 });

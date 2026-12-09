@@ -38,3 +38,9 @@ test('object geometry and types are checked on import', () => {
  p.pages[0].objects[0].width=0;assert.throws(()=>validateProject(p));
  p.pages[0].objects=[{...base,type:'mystery'}];assert.throws(()=>validateProject(p));
 });
+
+test('legacy date, lot and serial text objects remain editable in saved projects',()=>{
+ const p=newProject();
+ p.pages[0].objects=['date','lot','serial'].map((role,i)=>({id:role,type:'text',role,text:['2026.12','LOT: 0001','S/N: 0001'][i],x:10,y:10+i*10,width:50,height:10,keepAspect:false,font:'Arial',fontSize:12,bold:false,align:'left',color:'#202020'}));
+ assert.deepEqual(validateProject(JSON.parse(JSON.stringify(p))),p);
+});
