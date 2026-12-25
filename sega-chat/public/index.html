@@ -86,6 +86,7 @@
 .hidden{display:none!important}
 </style>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="kb-styles.css">
 </head>
 <body>
 
@@ -226,6 +227,7 @@
         <div class="bar"><div class="bar-fill" id="mem-fill"></div></div>
         <div id="mem-warn" class="warn hidden">Память почти заполнена — пора архивировать историю.</div>
       </div>
+      <button class="kb-rail-button" id="btn-kb-open" type="button" title="База знаний KB-UZNTECH"><span aria-hidden="true">▤</span><span>База знаний</span></button>
       <button class="gear" id="btn-gear" type="button" title="Настройки: уведомления, звук, тема, гамма"><span data-ic="gear" data-ic-size="big"></span></button>
     </div>
     <!-- pkg3-109: приглушение списка чатов, пока открыто меню «+» (телефон) -->
@@ -382,6 +384,25 @@
 <div id="emoji-pop" class="emoji-pop hidden"></div>
 <div id="toast" class="toast hidden"></div>
 
+<!-- KB-UZNTECH — самостоятельный локальный просмотрщик. Не часть ленты чатов. -->
+<section id="kb-workspace" class="kb-workspace hidden" aria-label="База знаний KB-UZNTECH">
+  <header class="kb-header">
+    <div class="kb-brand"><span class="kb-mark">KB</span><div><strong>База знаний</strong><small>UZNTECH · просмотр структуры изделий</small></div></div>
+    <div class="kb-head-actions"><button type="button" id="kb-import-trigger" class="kb-button">Импорт data.js / JSON</button><input id="kb-file" type="file" accept=".js,.json,text/javascript,application/json" hidden><button type="button" id="kb-close" class="kb-close" aria-label="Закрыть базу знаний">×</button></div>
+  </header>
+  <div class="kb-body">
+    <aside class="kb-sidebar">
+      <label class="kb-search-label" for="kb-search">Поиск по номеру или названию</label>
+      <input id="kb-search" class="kb-search" type="search" placeholder="Например: 672661 или вал…" autocomplete="off">
+      <div class="kb-sidebar-actions"><button type="button" id="kb-expand-all">Раскрыть всё</button><button type="button" id="kb-collapse-all">Свернуть всё</button></div>
+      <div id="kb-stats" class="kb-stats"></div>
+      <div class="kb-note">Начальная структура выдаётся после входа. Копия и импорт сохраняются в браузере; пока нет синхронизации изменений между участниками.</div>
+      <div id="kb-status" class="kb-status" role="status"></div>
+    </aside>
+    <main class="kb-content"><div id="kb-tree" class="kb-tree"></div></main>
+  </div>
+</section>
+
 <script src="chess-engine.js"></script>
 <script src="checkers-engine.js"></script>
 <script src="seabattle-engine.js"></script>
@@ -392,5 +413,7 @@
 <script src="local-cache.js"></script>
 <script src="app.js"></script>
 <script src="folder-sync.js"></script>
+<script src="kb-structure.js"></script>
+<script src="kb-viewer.js"></script>
 </body>
 </html>

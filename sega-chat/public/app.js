@@ -543,6 +543,9 @@ async function api(path, opts = {}) {
   }
   return data;
 }
+// Narrow bridge for isolated feature modules; the normal authenticated API
+// client retains and attaches the existing SEGA-CHAT session token.
+if (typeof window !== 'undefined') window.SEGA_KB_API = (path) => api(path);
 
 /** pkg3-59: пользователь, попавший под бан на сутки, узнаёт причину честно:
  * жалоба, срок, и что данные сохранятся. Показывается один раз — при входе
