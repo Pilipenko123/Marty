@@ -35,7 +35,13 @@ window.SEGA_KB_API = async (route, options = {}) => {
   } };
   if (route === '/api/kb/migration/apply' && options.method === 'POST') { migrationApplied = true; migrationStatus = 'applied-needs-verification'; return { changes: [{}], migrationStatus }; }
   if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified-with-text-references'; return { migrationStatus }; }
-  if (route === '/api/kb/items') return { persisted: true, items: [], role, issues: [] };
+  if (route === '/api/kb/issues/recheck/preview') return { applied: false, preview: {
+    sourceHash: 'issues-hash', summary: { findings: 1, changes: 1, create: 0, resolve: 1, reopen: 0, refresh: 0 },
+    findings: [], changes: [{ action: 'resolve', finding: { designation: 'ЦТНД.001.005', type: 'missing-parent', description: 'Не найдена родительская сборка' } }], truncated: false
+  } };
+  if (route === '/api/kb/issues/recheck/apply' && options.method === 'POST') return { applied: true, summary: { changes: 1 } };
+  if (route === '/api/kb/issues' || route.startsWith('/api/kb/issues?')) return { issues: [{ id: 'issue-a', itemId: 'item-a', type: 'missing-parent', status: 'new', designation: 'ЦТНД.001.005', description: 'Не найдена родительская сборка' }] };
+  if (route.startsWith('/api/kb/items')) return { persisted: true, items: [], role, issues: [] };
   throw new Error('Unexpected UI API request: ' + route + ' ' + (options.method || 'GET'));
 };
 window.eval(fs.readFileSync(path.join(ROOT, 'public/kb-structure.js'), 'utf8'));
@@ -84,10 +90,24 @@ try {
   assert.equal(migrationVerified, true, 'separate verification action calls the verify API');
   assert.match(window.document.getElementById('kb-tree').textContent, /Повторная проверка подтверждена/);
 
+  window.document.querySelector('[data-kb-view="issues"]').click();
+  await pause(); await pause();
+  assert.ok(window.document.querySelector('[data-kb-issue][data-next-issue="rejected"]'), 'issue workflow exposes rejected-with-reason as an explicit alternative');
+  window.document.querySelector('[data-kb-issue-recheck]').click();
+  await pause(); await pause();
+  assert.match(window.document.querySelector('.kb-recheck-report').textContent, /изменений статусов: 1/);
+  assert.match(window.document.querySelector('.kb-recheck-report').textContent, /Изменения карточек и связей не выполняются/);
+  window.document.querySelector('[data-kb-issue-recheck-apply]').click();
+  await pause(); await pause();
+  const recheckRequest = requests.find(row => row.route === '/api/kb/issues/recheck/apply');
+  assert.ok(recheckRequest, 'diagnostic statuses are applied only after explicit UI confirmation');
+  assert.equal(recheckRequest.options.body.sourceHash, 'issues-hash');
+  assert.equal(window.document.getElementById('kb-status').textContent, 'Статусы обновлены: 1. Все изменения записаны в журнал.');
+
   role = 'reader';
   window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
   assert.equal(countersTab.classList.contains('hidden'), true, 'counter settings tab is hidden after role downgrade');
-  console.log('kb-viewer-ui: counter settings, admin-only migration acknowledgment/apply/verify, and reader gating passed');
+  console.log('kb-viewer-ui: counter settings, migration and diagnostic rechecks, explicit confirmations, and reader gating passed');
 } finally {
   dom.window.close();
 }

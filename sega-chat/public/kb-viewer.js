@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started', counters: [] };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started', issueRecheckPreview: null, counters: [] };
   const storageKey = () => KEY + ':' + (state.userId || 'unknown') + ':' + (state.dataVersion || 'seed-v1');
 
   function esc(value) {
@@ -132,13 +132,39 @@
   }
   function drawIssues() {
     $('kb-stats').innerHTML = '<b>' + state.issues.filter(issue => !['fixed', 'rejected'].includes(issue.status)).length + '</b> открытых замечаний · <b>' + state.issues.length + '</b> всего';
-    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Замечания и ошибки</h2><p>Закрытие требует комментария о проверке. Исходные значения при этом не стираются.</p></div><button class="kb-button secondary" data-kb-issue-filter>' + (state.showClosedIssues ? 'Скрыть закрытые' : 'Показать закрытые') + '</button></div>' +
+    const canRecheck = ['admin', 'editor'].includes(state.role);
+    const recheck = state.issueRecheckPreview;
+    const actionLabels = { create: 'Новое замечание', resolve: 'Больше не обнаружено', reopen: 'Обнаружено снова', refresh: 'Обновлено описание' };
+    const recheckHtml = recheck ? '<section class="kb-recheck-report"><h3>Повторная диагностика</h3><p>Найдено: <b>' + Number(recheck.summary.findings) + '</b> · изменений статусов: <b>' + Number(recheck.summary.changes) + '</b> · новых: ' + Number(recheck.summary.create) + ' · закрываемых: ' + Number(recheck.summary.resolve) + ' · повторно открываемых: ' + Number(recheck.summary.reopen) + '</p><p>Изменения карточек и связей не выполняются. Статусы замечаний применяются отдельно после просмотра отчёта.</p>' + (recheck.truncated ? '<p class="kb-import-warning">Отчёт большой: ниже показана только часть списка; итоговые счётчики полные.</p>' : '') + (recheck.changes.length ? '<ul>' + recheck.changes.map(change => '<li>' + esc(actionLabels[change.action] || change.action) + ': <code>' + esc(change.finding.designation || 'без обозначения') + '</code> · ' + esc(change.finding.description || change.finding.type) + '</li>').join('') + '</ul>' + (recheck.truncated ? '<p class="kb-import-warning">Список статусов обрезан. Применение отключено, чтобы не подтверждать непросмотренные изменения.</p>' : '<button type="button" class="kb-button" data-kb-issue-recheck-apply>Применить статусы замечаний</button>') : '<p class="kb-empty">Статусы замечаний совпадают с текущими результатами проверки.</p>') + '</section>' : '';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Замечания и ошибки</h2><p>Закрытие требует комментария о проверке. Исходные значения при этом не стираются.</p></div><div class="kb-register-head-actions">' + (canRecheck ? '<button class="kb-button secondary" data-kb-issue-recheck>Повторная диагностика</button>' : '') + '<button class="kb-button secondary" data-kb-issue-filter>' + (state.showClosedIssues ? 'Скрыть закрытые' : 'Показать закрытые') + '</button></div></div>' + recheckHtml +
       (state.issues.length ? '<div class="kb-issue-cards">' + state.issues.map(issue => {
         const item = state.items.find(row => row.id === issue.itemId) || {};
         const done = ['fixed', 'rejected'].includes(issue.status);
         const canEdit = ['admin', 'editor'].includes(state.role);
-        return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + (canEdit ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="' + (done ? 'new' : 'fixed') + '">' + (done ? 'Вернуть в работу' : 'Закрыть с комментарием') + '</button>' : '') + '</div></article>';
+        const issueActions = !canEdit ? '' : done
+          ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="new">Вернуть в работу</button>'
+          : '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="fixed">Подтвердить исправление</button><button class="kb-button secondary" data-kb-issue="' + esc(issue.id) + '" data-next-issue="rejected">Отклонить с обоснованием</button>';
+        return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + issueActions + '</div></article>';
       }).join('') + '</div>' : '<div class="kb-empty">Открытых замечаний нет.</div>') + '</section>';
+  }
+  async function runIssueRecheck() {
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/issues/recheck/preview', { method: 'POST', body: {} });
+      state.issueRecheckPreview = result.preview;
+      drawIssues();
+      setStatus('Повторная диагностика готова. Данные карточек и связей не изменялись.');
+    } catch (error) { setStatus(error.message || 'Не удалось выполнить диагностику', true); }
+  }
+  async function applyIssueRecheck() {
+    const preview = state.issueRecheckPreview;
+    if (!preview || !preview.summary.changes) return;
+    if (!window.confirm('Применить предложенные статусы замечаний? Карточки и связи не меняются.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true } });
+      state.issueRecheckPreview = null;
+      await loadViewData(); drawIssues();
+      setStatus('Статусы обновлены: ' + result.summary.changes + '. Все изменения записаны в журнал.');
+    } catch (error) { setStatus(error.message || 'Не удалось применить результаты диагностики', true); }
   }
   function drawCounters() {
     $('kb-stats').innerHTML = '<b>' + state.counters.length + '</b> типа генератора · только администратор КБ';
@@ -171,7 +197,7 @@
   }
   function drawAudit() {
     $('kb-stats').innerHTML = '<b>' + state.audit.length + '</b> последних записей журнала';
-    const labels = { 'item-update': 'Изменение карточки', 'usages-update': 'Изменение связей', 'item-archive': 'Архивация карточки', 'item-restore': 'Восстановление карточки', 'issue-status': 'Изменение замечания', import: 'Импорт реестра' };
+    const labels = { 'item-update': 'Изменение карточки', 'usages-update': 'Изменение связей', 'item-archive': 'Архивация карточки', 'item-restore': 'Восстановление карточки', 'issue-status': 'Изменение замечания', import: 'Импорт реестра', 'issue-recheck': 'Повторная диагностика замечаний' };
     $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Журнал изменений</h2><p>Последние действия редакторов и администраторов КБ.</p></div></div>' +
       (state.audit.length ? '<div class="kb-audit-list">' + state.audit.map(row => {
         const oldText = row.oldValue == null ? '' : (typeof row.oldValue === 'string' ? row.oldValue : JSON.stringify(row.oldValue));
@@ -515,7 +541,7 @@
       draw();
     });
     $('kb-tree').addEventListener('click', event => {
-      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify], [data-kb-counter-save]');
+      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify], [data-kb-counter-save], [data-kb-issue-recheck], [data-kb-issue-recheck-apply]');
       if (!button) return;
       if (button.hasAttribute('data-kb-import')) { $('kb-file').click(); return; }
       if (button.hasAttribute('data-kb-import-apply')) { applyWorkbook(); return; }
@@ -525,6 +551,8 @@
       if (button.hasAttribute('data-kb-migration-apply')) { applyMigration(); return; }
       if (button.hasAttribute('data-kb-migration-verify')) { verifyMigration(); return; }
       if (button.hasAttribute('data-kb-counter-save')) { saveCounter(button.dataset.kbCounterSave); return; }
+      if (button.hasAttribute('data-kb-issue-recheck')) { runIssueRecheck(); return; }
+      if (button.hasAttribute('data-kb-issue-recheck-apply')) { applyIssueRecheck(); return; }
       if (button.hasAttribute('data-kb-back')) { state.focusedItem = null; state.view = 'registry'; switchView('registry'); return; }
       if (button.hasAttribute('data-kb-save-card')) { saveCard(button.dataset.kbSaveCard); return; }
       if (button.hasAttribute('data-kb-archive')) { toggleArchive(button.dataset.kbArchive, button.dataset.nextArchive); return; }

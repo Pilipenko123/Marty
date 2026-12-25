@@ -27,6 +27,7 @@ const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиен
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
 const { previewWorkbookImport, buildImportBundle } = require('./kb-import'); // KB-UZNTECH: workbook dry-run and normalized import bundle
 const { previewKbMigration, applyKbMigration } = require('./kb-migration');
+const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = require('./kb-diagnostics');
 
 const MB = 1024 * 1024;
 
@@ -880,14 +881,6 @@ function createApi(store, opts = {}) {
     db.kbAudit.push(entry);
     if (db.kbAudit.length > 5000) db.kbAudit.splice(0, db.kbAudit.length - 5000);
     return entry;
-  }
-  function resolveKbIssues(itemId, types, by, value) {
-    const wanted = new Set(types || []), at = Date.now();
-    for (const issue of db.kbIssues || []) {
-      if (issue.itemId !== itemId || !wanted.has(issue.type) || issue.status === 'fixed') continue;
-      if (value !== undefined && issue.value !== value) continue;
-      issue.status = 'fixed'; issue.resolvedAt = at; issue.resolvedBy = by;
-    }
   }
   function kbRevisionBump() {
     db.kbRevision = Number.isSafeInteger(db.kbRevision) && db.kbRevision >= 0 ? db.kbRevision + 1 : 1;
@@ -2610,6 +2603,37 @@ function createApi(store, opts = {}) {
       const issues = (db.kbIssues || []).filter(issue => all || !['fixed', 'rejected'].includes(issue.status));
       return J(200, { issues });
     }
+    if (pathname === '/api/kb/issues/recheck/preview' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Повторная диагностика доступна администраторам и редакторам КБ');
+      if (!(db.kbItems || []).length) return E(409, 'Сначала сохраните реестр в серверное хранилище');
+      const preview = previewKbIssueRecheck(db);
+      const limit = 200;
+      return J(200, { preview: {
+        sourceHash: preview.sourceHash, summary: preview.summary,
+        findings: preview.findings.slice(0, limit), changes: preview.changes.slice(0, limit),
+        truncated: preview.changes.length > limit, findingsTruncated: preview.findings.length > limit
+      }, applied: false });
+    }
+    if (pathname === '/api/kb/issues/recheck/apply' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Применить результаты диагностики могут администратор или редактор КБ');
+      const body = req.body || {};
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Для сохранения результатов нужен hash отчёта и подтверждение');
+      const preview = previewKbIssueRecheck(db);
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Реестр или замечания изменились после отчёта. Запустите диагностику повторно.');
+      if (preview.changes.length > 200) return E(409, 'Слишком много изменений для одного подтверждения. Обратитесь к администратору для поэтапной проверки.');
+      const previousIssues = new Map((db.kbIssues || []).map(issue => [issue.id, { status: issue.status, resolution: issue.resolution || '' }]));
+      try { applyKbIssueRecheck(db, preview, me.id); }
+      catch (error) { return E(409, error.message || 'Не удалось сохранить результаты диагностики'); }
+      for (const change of preview.changes) {
+        const issue = (db.kbIssues || []).find(row => row.id === change.issueId);
+        const item = issue && (db.kbItems || []).find(row => row.id === issue.itemId);
+        const before = previousIssues.get(change.issueId) || null;
+        const after = issue ? { status: issue.status, resolution: issue.resolution || '' } : null;
+        kbAuditAdd(me.id, 'issue-recheck', item || null, before, after, { issueId: change.issueId, issueType: issue && issue.type || change.finding.type, change: change.action });
+      }
+      if (preview.changes.length) { kbRevisionBump(); save(); }
+      return J(200, { ok: true, summary: preview.summary, applied: preview.changes.length > 0 });
+    }
     const kbIssueMatch = /^\/api\/kb\/issues\/([^/]+)$/.exec(pathname);
     if (kbIssueMatch && method === 'PATCH') {
       if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Закрывать замечания могут только редакторы и администраторы КБ');
@@ -2622,6 +2646,7 @@ function createApi(store, opts = {}) {
       const note = String(body.resolution || '').trim();
       if (note.length > 2000) return E(400, 'Комментарий длиннее 2000 символов');
       if (body.status !== 'new' && !note) return E(400, 'Для закрытия замечания укажите результат проверки');
+      if (body.status === 'fixed' && issueIsCurrentlyPresent(db, issue)) return E(409, 'Проблема всё ещё обнаруживается. Сначала исправьте данные и запустите повторную диагностику; если это допустимое исключение, отклоните замечание с обоснованием.');
       const before = { status: issue.status, resolution: issue.resolution || '' };
       const after = { status: body.status, resolution: body.status === 'new' ? '' : note };
       if (JSON.stringify(before) !== JSON.stringify(after)) {
@@ -2697,10 +2722,6 @@ function createApi(store, opts = {}) {
         if (JSON.stringify(before) !== JSON.stringify(after)) {
           item.name = after.name; item.type = after.type; item.notes = after.notes; item.driveUrl = after.driveUrl;
           item.updatedAt = Date.now(); item.updatedBy = me.id;
-          if (before.name !== after.name) resolveKbIssues(item.id, ['empty-name'], me.id);
-          if (before.type !== 'assembly' && after.type === 'assembly') {
-            for (const child of db.kbItems) resolveKbIssues(child.id, ['parent-not-assembly'], me.id, item.designation);
-          }
           kbAuditAdd(me.id, 'item-update', item, before, after);
           kbRevisionBump(); save();
         }
@@ -2741,7 +2762,6 @@ function createApi(store, opts = {}) {
         item.sourceParent = after.join(', ');
         if (item.status === 'temporary' || item.status === 'needs-review') item.status = 'active';
         item.updatedAt = Date.now(); item.updatedBy = me.id;
-        resolveKbIssues(item.id, ['temporary-parent', 'self-reference', 'duplicate-usage', 'missing-parent', 'cycle', 'parent-not-assembly'], me.id);
         if (JSON.stringify(before) !== JSON.stringify(after)) {
           kbAuditAdd(me.id, 'usages-update', item, before, after);
           kbRevisionBump(); save();

@@ -92,6 +92,13 @@ try {
   assert.equal(applied.status, 200);
   assert.equal(applied.data.migrationStatus, 'applied-needs-verification', 'apply stays explicitly unverified');
   const migratedCandidate = preview.data.preview.candidates[0];
+  const diagnostics = await call(base, '/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, token);
+  assert.equal(diagnostics.status, 200);
+  assert.ok(diagnostics.data.preview.summary.resolve > 0, 'post-migration recheck notices legacy designation findings no longer present');
+  const reconciled = await call(base, '/api/kb/issues/recheck/apply', { method: 'POST', body: {
+    sourceHash: diagnostics.data.preview.sourceHash, confirm: true
+  } }, token);
+  assert.equal(reconciled.status, 200, 'admin explicitly applies rechecked issue statuses before restart');
 
   await stopServer(server);
   server = null;
@@ -132,7 +139,8 @@ try {
   assert.equal(audit.status, 200);
   assert.ok(audit.data.audit.some(row => row.action === 'migration-rename'));
   assert.ok(audit.data.audit.some(row => row.action === 'migration-verify'));
-  console.log('kb-ydb-migration: apply, cold-start recovery, raw-source preservation, verify state, and audit persistence passed');
+  assert.ok(audit.data.audit.some(row => row.action === 'issue-recheck'), 'diagnostic reconciliation audit survives YDB cold start');
+  console.log('kb-ydb-migration: migration, diagnostics, cold-start recovery, raw-source preservation, and audit persistence passed');
 } finally {
   for (const child of children) await stopServer(child);
   await mock.close();

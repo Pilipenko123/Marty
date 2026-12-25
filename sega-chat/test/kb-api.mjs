@@ -89,6 +89,12 @@ try {
   const conflictBook = JSON.parse(JSON.stringify(workbookFixture)); conflictBook.source_file = 'different-source';
   const secondImport = await call('/api/kb/import/apply', { method: 'POST', body: { workbook: conflictBook, sourceHash: (await call('/api/kb/import/preview', { method: 'POST', body: { workbook: conflictBook } }, adminToken)).data.preview.sourceHash, confirm: true } }, adminToken);
   assert.equal(secondImport.status, 409, 'different source cannot silently overwrite the existing register');
+  const beforeDiagnostics = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
+  const diagnosticsPreview = await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, adminToken);
+  assert.equal(diagnosticsPreview.status, 200, 'admin can request a non-mutating recheck preview');
+  assert.equal(diagnosticsPreview.data.applied, false);
+  assert.equal(fs.readFileSync(path.join(temp, 'db.json'), 'utf8'), beforeDiagnostics, 'diagnostic preview does not write issue statuses');
+  assert.equal((await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: diagnosticsPreview.data.preview.sourceHash } }, adminToken)).status, 400, 'diagnostic reconciliation requires explicit confirmation');
 
   const rootAssembly = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.009');
   assert.equal((await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: '', parentItemIds: [] } }, adminToken)).status, 400, 'invalid generator forms are rejected before a number is allocated');
@@ -130,6 +136,7 @@ try {
   assert.equal(edited.data.item.driveUrl, 'https://drive.google.com/file/d/abc123/view');
   const refreshedSeed = await call('/api/kb/seed', {}, adminToken);
   assert.notEqual(refreshedSeed.data.dataVersion, postImportSeed.data.dataVersion, 'server edit increments the structure revision so browser caches can refresh');
+  assert.equal((await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: diagnosticsPreview.data.preview.sourceHash, confirm: true } }, adminToken)).status, 409, 'diagnostic apply rejects a preview made stale by intervening registry edits');
   const savedAfterEdit = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8'));
   assert.equal(savedAfterEdit.kbItems.find(row => row.id === detail.id).sourceRecord['Номер'], detail.designation, 'editing a card preserves its raw imported source record');
   const audit = await call('/api/kb/audit', {}, adminToken);
@@ -137,14 +144,22 @@ try {
   assert.ok(audit.data.audit.some(row => row.action === 'item-update' && row.itemId === detail.id), 'card edit is recorded in the audit log');
   const issue = savedAfterEdit.kbIssues.find(row => row.type === 'self-reference');
   assert.ok(issue, 'import diagnostics are available for issue management');
+  const rejectedIssue = savedAfterEdit.kbIssues.find(row => row.status === 'new' && row.id !== issue.id);
+  assert.ok(rejectedIssue, 'fixture contains another finding for rejection workflow');
+  assert.equal((await call('/api/kb/issues/' + encodeURIComponent(rejectedIssue.id), { method: 'PATCH', body: { status: 'rejected', resolution: 'Владелец подтвердил документированное исключение' } }, adminToken)).status, 200, 'a still-present exception can be rejected only with a rationale');
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'fixed' } }, adminToken)).status, 400, 'closing an issue requires a verification note');
-  const closedIssue = await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'fixed', resolution: 'Проверено и исправлено вручную' } }, adminToken);
-  assert.equal(closedIssue.status, 200);
-  assert.equal(closedIssue.data.issue.status, 'fixed');
+  assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'fixed', resolution: 'Проверено и исправлено вручную' } }, adminToken)).status, 409, 'an active diagnostic cannot be manually marked fixed while the source problem remains');
   const selfCycle = await call('/api/kb/items/' + encodeURIComponent(detail.id) + '/usages', { method: 'PUT', body: { parentItemIds: [detail.id] } }, adminToken);
   assert.equal(selfCycle.status, 400, 'a card cannot be linked as its own parent');
   const fixedLinks = await call('/api/kb/items/' + encodeURIComponent(detail.id) + '/usages', { method: 'PUT', body: { parentItemIds: [rootAssembly.id] } }, adminToken);
   assert.equal(fixedLinks.status, 200, 'editor can persist an explicit corrected parent relation');
+  const diagnosticsAfterFix = await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, adminToken);
+  assert.ok(diagnosticsAfterFix.data.preview.summary.findings >= 1);
+  assert.ok(diagnosticsAfterFix.data.preview.summary.resolve >= 1, 'recheck identifies old open issues whose source no longer reproduces them');
+  const diagnosticsApplied = await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: diagnosticsAfterFix.data.preview.sourceHash, confirm: true } }, adminToken);
+  assert.equal(diagnosticsApplied.status, 200);
+  assert.equal(diagnosticsApplied.data.applied, true);
+  assert.ok((await call('/api/kb/audit', {}, adminToken)).data.audit.some(row => row.action === 'issue-recheck'), 'diagnostic status reconciliation is auditable');
   const temporary = importedDb.kbItems.find(row => row.status === 'temporary');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(temporary.id) + '/usages', { method: 'PUT', body: { parentItemIds: [] } }, adminToken)).status, 400, 'a temporary parent="нет" record cannot silently become a root');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(rootAssembly.id) + '/archive', { method: 'POST', body: { confirm: true } }, adminToken)).status, 409, 'a card with active children cannot be archived');
@@ -182,6 +197,8 @@ try {
   } });
   assert.equal(member.status, 200);
   assert.equal((await call('/api/kb/seed', {}, member.data.token)).status, 403, 'ordinary signed-in member has no implicit KB access');
+  assert.equal((await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, member.data.token)).status, 403, 'ordinary members cannot run the issue status recheck');
+  assert.equal((await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { confirm: true, sourceHash: 'x' } }, member.data.token)).status, 403, 'ordinary members cannot apply issue status reconciliation');
   const grant = await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'reader' } }, adminToken);
   assert.equal(grant.status, 200, 'KB admin can grant an explicit reader role');
   const readerSeed = await call('/api/kb/seed', {}, member.data.token);
@@ -191,6 +208,9 @@ try {
   assert.equal((await call('/api/kb/audit', {}, member.data.token)).status, 403, 'readers cannot access the change log');
   assert.equal((await call('/api/kb/counters', {}, member.data.token)).status, 403, 'readers cannot view or manage number counters');
   assert.equal((await call('/api/kb/migration/preview', { method: 'POST', body: {} }, member.data.token)).status, 403, 'readers cannot preview or apply migrations');
+  assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'editor' } }, adminToken)).status, 200);
+  assert.equal((await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, member.data.token)).status, 200, 'editors can run read-only diagnostic previews');
+  assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'reader' } }, adminToken)).status, 200);
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'new' } }, member.data.token)).status, 403, 'readers cannot change issue state');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: 'reader edit' } }, member.data.token)).status, 403, 'readers cannot change cards');
   assert.equal((await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, member.data.token)).status, 403, 'reader cannot run the administrator-only import preview');
