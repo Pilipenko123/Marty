@@ -13,6 +13,11 @@ try {
   const competing = createYdbStore(options);
   await competing.open();
   assert.equal(await competing.reserveKbImport('hash-b', 5000), false, 'different import cannot race against the active lock');
+  const allocations = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? first : competing).reserveKbNumber('detail', { group: 1, sequence: 40 }, 2)));
+  assert.equal(new Set(allocations.map(row => row.designation)).size, 20, 'concurrent YDB generator calls never reserve the same designation');
+  assert.deepEqual(allocations.map(row => Number(row.designation.slice(-3))).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 41));
+  const rollover = await first.reserveKbNumber('assembly', { group: 2, sequence: 999 }, 2);
+  assert.equal(rollover.designation, 'ЦТНД.004.001', 'configured group rollover preserves the imported +2 rule');
   const db = await first.load();
   db.kbItems.push({ id: 'kbitem-a', designation: 'ЦТНД.001.001', name: 'Деталь', sourceRecord: { 'Номер': 'ЦТНД.001.001' } });
   db.kbUsages.push({ id: 'kbusage-a', childItemId: 'kbitem-a', parentItemId: 'kbitem-b' });
@@ -35,7 +40,7 @@ try {
   assert.deepEqual(loaded.kbCounters, db.kbCounters);
   assert.deepEqual(loaded.kbImportState, db.kbImportState);
   assert.equal(loaded.kbRevision, 7, 'registry revision invalidation survives YDB cold start');
-  console.log('kb-ydb: KB cards, usages, audit, issues, legacy map, settings, and revision survive cold start');
+  console.log('kb-ydb: KB cards, usages, audit, issues, legacy map, settings, revision, and atomic number allocation passed');
 } finally {
   await mock.close();
 }

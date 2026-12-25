@@ -89,9 +89,16 @@ try {
   const secondImport = await call('/api/kb/import/apply', { method: 'POST', body: { workbook: conflictBook, sourceHash: (await call('/api/kb/import/preview', { method: 'POST', body: { workbook: conflictBook } }, adminToken)).data.preview.sourceHash, confirm: true } }, adminToken);
   assert.equal(secondImport.status, 409, 'different source cannot silently overwrite the existing register');
 
+  const rootAssembly = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.009');
+  assert.equal((await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: '', parentItemIds: [] } }, adminToken)).status, 400, 'invalid generator forms are rejected before a number is allocated');
+  const generated = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверочная новая деталь', parentItemIds: [rootAssembly.id] } }, adminToken);
+  assert.equal(generated.status, 201);
+  assert.equal(generated.data.item.designation, 'ЦТНД.001.041', 'generator issues the next imported CTND designation on save');
+  assert.deepEqual(generated.data.item.parentItemIds, [rootAssembly.id]);
+
   const registry = await call('/api/kb/items', {}, adminToken);
   assert.equal(registry.status, 200);
-  assert.equal(registry.data.items.length, 141, 'registry endpoint serves persisted cards');
+  assert.equal(registry.data.items.length, 142, 'registry endpoint serves imported and generated cards');
   const detail = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.023');
   const card = await call('/api/kb/items/' + encodeURIComponent(detail.id), {}, adminToken);
   assert.equal(card.status, 200);
@@ -116,7 +123,6 @@ try {
   assert.equal(closedIssue.data.issue.status, 'fixed');
   const selfCycle = await call('/api/kb/items/' + encodeURIComponent(detail.id) + '/usages', { method: 'PUT', body: { parentItemIds: [detail.id] } }, adminToken);
   assert.equal(selfCycle.status, 400, 'a card cannot be linked as its own parent');
-  const rootAssembly = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.009');
   const fixedLinks = await call('/api/kb/items/' + encodeURIComponent(detail.id) + '/usages', { method: 'PUT', body: { parentItemIds: [rootAssembly.id] } }, adminToken);
   assert.equal(fixedLinks.status, 200, 'editor can persist an explicit corrected parent relation');
   const temporary = importedDb.kbItems.find(row => row.status === 'temporary');

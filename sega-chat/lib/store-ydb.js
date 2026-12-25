@@ -634,6 +634,44 @@ function createYdbStore(opts = {}) {
         throw error;
       }
     },
+    /** Distributed compare-and-swap counter. A cancelled form never calls this. */
+    async reserveKbNumber(type, initial, groupIncrement = 2) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const sk = 'counter-' + type;
+      const initGroup = Number(initial && initial.group), initSequence = Number(initial && initial.sequence);
+      const rollover = Number.isInteger(groupIncrement) && groupIncrement >= 1 && groupIncrement <= 99 ? groupIncrement : 2;
+      if (!Number.isInteger(initGroup) || initGroup < 0 || initGroup > 999 || !Number.isInteger(initSequence) || initSequence < 0 || initSequence > 999) throw new Error('Счётчик КБ не настроен или имеет неверный формат');
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S(sk), g: N(initGroup), s: N(initSequence), r: N(rollover) }, { ConditionExpression: 'attribute_not_exists(pk)' });
+      } catch (error) {
+        if (!(error instanceof YdbError) || !error.conditionFailed) throw error;
+      }
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const current = (await ydb.get(table, K('kbctl', sk))).Item;
+        if (!current) throw new Error('Не удалось прочитать счётчик КБ');
+        const group = num(current.g), sequence = num(current.s), step = num(current.r) || rollover;
+        let nextGroup = group, nextSequence;
+        if (sequence >= 999) { nextGroup += step; nextSequence = 1; }
+        else nextSequence = sequence + 1;
+        if (nextGroup > 999) throw new Error('Группа обозначений исчерпана; обратитесь к администратору КБ');
+        try {
+          await ydb.update(table, K('kbctl', sk), {
+            UpdateExpression: 'SET #g = :ng, #s = :ns',
+            ConditionExpression: '#g = :g AND #s = :s',
+            ExpressionAttributeNames: { '#g': 'g', '#s': 's' },
+            ExpressionAttributeValues: { ':g': N(group), ':s': N(sequence), ':ng': N(nextGroup), ':ns': N(nextSequence) }
+          });
+          return {
+            designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
+            counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true }
+          };
+        } catch (error) {
+          if (error instanceof YdbError && error.conditionFailed) continue;
+          throw error;
+        }
+      }
+      throw new Error('Не удалось атомарно получить номер. Повторите запрос.');
+    },
 
 
     async getSession(token) {

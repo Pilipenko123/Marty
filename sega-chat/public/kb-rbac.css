@@ -16,3 +16,5 @@
 .kb-register-filters{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 11px}.kb-register-filters select{max-width:260px;padding:7px 9px;border:1px solid #d9e0ea;border-radius:7px;background:#fff;color:#536178;font:inherit;font-size:10px}:root[data-theme="dark"] .kb-register-filters select{background:#151a24;border-color:#3a4355;color:#d7deea}
 .kb-issue-actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px}.kb-issue-actions .kb-button{white-space:nowrap}.kb-issue-card{align-items:center}
 @media(max-width:700px){.kb-issue-actions{align-items:stretch}.kb-issue-actions .kb-button{flex:1}}
+.kb-register-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.kb-card-editor>p{color:#768297;font-size:12px;line-height:1.5}
+@media(max-width:700px){.kb-register-head-actions{margin-top:9px}}

@@ -891,6 +891,16 @@ function createApi(store, opts = {}) {
   function kbRevisionBump() {
     db.kbRevision = Number.isSafeInteger(db.kbRevision) && db.kbRevision >= 0 ? db.kbRevision + 1 : 1;
   }
+  function nextKbDesignation(counter, increment) {
+    const group = Number(counter && counter.group), sequence = Number(counter && counter.sequence);
+    const step = Number.isInteger(increment) && increment >= 1 && increment <= 99 ? increment : 2;
+    if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return null;
+    const nextGroup = sequence >= 999 ? group + step : group;
+    const nextSequence = sequence >= 999 ? 1 : sequence + 1;
+    if (nextGroup > 999) return null;
+    return { designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
+      counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true } };
+  }
 
   function avatarBytes() {
     return db.users.reduce((a, u) => a + (u.avatarLen || 0), 0);
@@ -2493,6 +2503,57 @@ function createApi(store, opts = {}) {
         parents: (parentIds.get(item.id) || []).map(id => itemById.get(id)?.designation).filter(Boolean), persisted: true
       }));
       return J(200, { items, persisted: true, role: kbRole });
+    }
+    if (pathname === '/api/kb/items' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Создавать карточки могут только редакторы и администраторы КБ');
+      if (!db.kbItems || !db.kbItems.length) return E(409, 'Сначала администратор должен импортировать исходный реестр и счётчики');
+      const body = req.body || {};
+      const type = String(body.type || ''), name = String(body.name == null ? '' : body.name).trim();
+      if (!['detail', 'assembly'].includes(type)) return E(400, 'Новая карточка должна быть деталью или сборочной единицей');
+      if (!name || name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
+      const notes = String(body.notes == null ? '' : body.notes);
+      if (notes.length > 10000) return E(400, 'Примечание длиннее 10000 символов');
+      const driveUrl = String(body.driveUrl == null ? '' : body.driveUrl).trim();
+      if (driveUrl) {
+        let url;
+        try { url = new URL(driveUrl); } catch (_) { return E(400, 'Укажите корректную ссылку Google Drive'); }
+        if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
+      }
+      if (!Array.isArray(body.parentItemIds) || body.parentItemIds.length > 100) return E(400, 'Передайте массив родительских карточек (максимум 100)');
+      const wanted = body.parentItemIds.map(value => String(value));
+      if (new Set(wanted).size !== wanted.length) return E(400, 'Повторная связь с одним родителем запрещена');
+      const known = new Map(db.kbItems.map(row => [row.id, row])), parents = [];
+      for (const parentId of wanted) {
+        const parent = known.get(parentId);
+        if (!parent || ['archived', 'temporary'].includes(parent.status)) return E(400, 'Родительская карточка не найдена, архивирована или помечена как временная');
+        if (/^ЛЭУТ/i.test(parent.designation)) return E(400, 'Нельзя создавать новую связь на старое обозначение ЛЭУТ');
+        if (parent.type === 'detail') return E(400, 'Родителем может быть только сборочная единица (или запись с неизвестным типом)');
+        parents.push(parent);
+      }
+      const baseCounter = (db.kbCounters || {})[type];
+      if (!baseCounter) return E(409, 'Счётчик для этого типа не настроен; администратор должен повторно проверить импорт');
+      let reservation;
+      try {
+        reservation = typeof store.reserveKbNumber === 'function'
+          ? await store.reserveKbNumber(type, baseCounter, db.kbCounters.groupIncrement)
+          : nextKbDesignation(baseCounter, db.kbCounters.groupIncrement);
+      } catch (error) { return E(409, error.message || 'Не удалось получить новый номер'); }
+      if (!reservation) return E(409, 'Счётчик исчерпан или имеет неверный формат; обратитесь к администратору КБ');
+      if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(reservation.designation)) return E(500, 'Счётчик выдал обозначение вне разрешённого формата');
+      if (db.kbItems.some(row => row.designation === reservation.designation)) return E(409, 'Следующее обозначение уже занято. Счётчик не может выдать дубликат.');
+      const now = Date.now(), id = 'kbitem-' + crypto.createHash('sha256').update(reservation.designation).digest('hex').slice(0, 32);
+      const item = { id, designation: reservation.designation, originalDesignation: reservation.designation,
+        type, originalType: null, name, createdAt: now, filename: '', filenameFormula: null,
+        driveUrl, sourceParent: parents.map(parent => parent.designation).join(', '), notes,
+        status: 'active', sourceRow: null, sourceRecord: null, importHash: null,
+        importedAt: null, createdBy: me.id, updatedAt: now, updatedBy: me.id };
+      db.kbItems.push(item);
+      for (const parent of parents) db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: now, createdBy: me.id });
+      const currentCounter = reservation.counter || nextKbDesignation(baseCounter, db.kbCounters.groupIncrement).counter;
+      db.kbCounters[type] = Object.assign({}, baseCounter, currentCounter, { updatedAt: now, updatedBy: me.id });
+      kbAuditAdd(me.id, 'item-create', item, null, { name, type, designation: item.designation, parents: parents.map(parent => parent.designation) });
+      kbRevisionBump(); save();
+      return J(201, { ok: true, item: { id, designation: item.designation, name, type, status: item.status, parentItemIds: parents.map(parent => parent.id) }, counter: db.kbCounters[type] });
     }
     if (pathname === '/api/kb/issues' && method === 'GET') {
       if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');

@@ -47,6 +47,13 @@ export function startMock(opts = {}) {
     if (text === 'attribute_not_exists(pk) OR #exp < :now') {
       return !item || Number(item.expires && item.expires.N) < Number(val(p, ':now') && val(p, ':now').N);
     }
+    const compare = /^(#[A-Za-z0-9_]+)\s*=\s*(:\w+)\s+AND\s+(#[A-Za-z0-9_]+)\s*=\s*(:\w+)$/.exec(text);
+    if (compare) {
+      const left1 = item && item[name(p, compare[1])], left2 = item && item[name(p, compare[3])];
+      const right1 = val(p, compare[2]), right2 = val(p, compare[4]);
+      const scalar = value => value && (value.N !== undefined ? String(value.N) : value.S);
+      return !!item && scalar(left1) === scalar(right1) && scalar(left2) === scalar(right2);
+    }
     const m = /^attribute_(not_)?exists\((\w+)\)$/.exec(text);
     if (!m) throw new Error('заглушка не понимает условие: ' + expr);
     const has = !!item && item[m[2]] !== undefined;
