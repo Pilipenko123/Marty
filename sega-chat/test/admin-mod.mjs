@@ -88,7 +88,7 @@ console.log('  1. Старые записи базы');
 console.log('\n  2. Сервер: права, бан, запрет приглашать');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sega-adm-'));
 const BAN_MS = 1500;
-const env = { STORE: 'file', DATA_DIR: dir, HOST: '127.0.0.1', HTTPS: '', PRESENCE_EVERY: '0', NEW_INVITE_DELAY: '0', BAN_MS: String(BAN_MS) };
+const env = { STORE: 'file', DATA_DIR: dir, HOST: '127.0.0.1', HTTPS: '', PRESENCE_EVERY: '0', NEW_INVITE_DELAY: '0', BAN_MS: String(BAN_MS), DASHSCOPE_API_KEY: '', QWEN_FREE_QUOTA_ONLY: '' };
 const A = up(await freePort(), env);
 await waitReady(A.base);
 
@@ -118,7 +118,75 @@ async function register(c, inviter) {
 r = await register(g1C, admin);
 ok(r.status === 200, 'первый участник зарегистрировался');
 const g1 = r.d.token, g1Id = r.d.user.id;
-r = await register(g2C, g1);
+r = await call(A.base, '/api/admin/qwen/status', {}, g1);
+ok(r.status === 403, 'не-администратору закрыт статус Qwen API');
+r = await call(A.base, '/api/admin/qwen/models', {}, g1);
+ok(r.status === 403, 'не-администратору закрыт список моделей Qwen');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: 'fake', messages: [{ role: 'user', content: 'test' }] } }, g1);
+ok(r.status === 403, 'не-администратору закрыта отправка платного запроса Qwen');
+r = await call(A.base, '/api/admin/qwen/status', {}, admin);
+ok(r.status === 200 && r.d.configured === false, 'администратор видит, что Qwen API пока не настроен (ключ не раскрывается)');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: '', messages: [{ role: 'user', content: 'тест' }] } }, admin);
+ok(r.status === 400, 'сервер отклоняет пустую модель до обращения к Qwen API');
+r = await call(A.base, '/api/admin/qwen/chat', { method: 'POST', body: { model: 'qwen-plus', messages: [{ role: 'user', content: 'тест' }] } }, admin);
+ok(r.status === 503 && /Free Quota Only/.test(r.d.error), 'сервер блокирует даже валидный Qwen-запрос без режима защиты от платных списаний');
+// pkg3-161: opt-in admin key escrow stores ciphertext only, and recovery updates
+// password wrappers while retaining the user's ECDH public identity.
+const escrowC = creds('Резерв');
+r = await register(escrowC, g1);
+ok(r.status === 200, 'участник для проверки эскроу зарегистрировался');
+const escrowToken = r.d.token, escrowId = r.d.user.id;
+const adminSync = await call(A.base, '/api/sync?since=0', {}, admin);
+const adminPub = (adminSync.d.users || []).find(x => x.id === adminId)?.pub;
+r = await call(A.base, '/api/profile', { method: 'POST', body: { adminRecovery: {
+  adminId, adminPub, ownerPub: escrowC.pub, blob: 'ciphertext-only-test-payload-0123456789abcdef'
+} } }, escrowToken);
+ok(r.status === 200, 'участник явно включает эскроу зашифрованной копии на публичный ключ владельца');
+r = await call(A.base, '/api/profile', {}, escrowToken);
+ok(r.status === 200 && r.d.adminRecovery.enabled && r.d.adminRecovery.adminPub === adminPub, 'профиль показывает владельца и ключ, к которым привязано согласие');
+r = await call(A.base, '/api/admin/invites', {}, admin);
+ok(r.status === 200 && r.d.users.some(x => x.id === escrowId && x.hasRecoveryEscrow), 'в списке администратора отображается только его действующее эскроу');
+r = await call(A.base, '/api/profile', { method: 'POST', body: { adminRecovery: {
+  adminId, adminPub: 'неверный ключ владельца', ownerPub: escrowC.pub, blob: 'ciphertext-only-test-payload-0123456789abcdef'
+} } }, escrowToken);
+ok(r.status === 400, 'сервер отклоняет подменённый публичный ключ владельца');
+r = await call(A.base, '/api/profile', { method: 'POST', body: { adminRecovery: {
+  adminId, adminPub, ownerPub: escrowC.pub, blob: 'коротко'
+} } }, escrowToken);
+ok(r.status === 400, 'сервер отклоняет слишком короткий шифротекст');
+r = await call(A.base, '/api/profile', { method: 'POST', body: { adminRecovery: {
+  adminId, adminPub, ownerPub: 'подменённый ключ', blob: 'ciphertext-only-test-payload-0123456789abcdef'
+} } }, escrowToken);
+ok(r.status === 400, 'сервер не принимает эскроу, связанное с чужим ключом участника');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recovery-escrow', {}, escrowToken);
+ok(r.status === 403, 'обычный участник не может получить эскроу другого участника');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recovery-escrow', {}, admin);
+ok(r.status === 200 && r.d.blob === 'ciphertext-only-test-payload-0123456789abcdef' && r.d.pub === escrowC.pub, 'только тот владелец, которому адресовано эскроу, получает шифротекст и публичный ключ');
+const recoveryBody = { saltAuth: 'a'.repeat(32), saltWrap: 'c'.repeat(32), authKey: 'b'.repeat(64),
+  wrappedKeyByPass: 'A'.repeat(80), wrappedPriv: 'B'.repeat(80) };
+const secondOldLogin = await call(A.base, '/api/login', { method: 'POST', body: { name: escrowC.name, authKey: escrowC.authKey } });
+const secondOldToken = secondOldLogin.d.token;
+ok(secondOldLogin.status === 200, 'перед восстановлением создана вторая параллельная сессия');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recover-escrow', { method: 'POST', body: recoveryBody }, escrowToken);
+ok(r.status === 403, 'обычный участник не может инициировать админское восстановление');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recover-escrow', {
+  method: 'POST', body: { ...recoveryBody, wrappedPriv: 'not-an-encrypted-key' }
+}, admin);
+ok(r.status === 400, 'сервер не заменяет рабочие ключи ошибочной password-wrapper копией');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recover-escrow', { method: 'POST', body: recoveryBody }, admin);
+ok(r.status === 200 && r.d.ok, 'восстановление обновляет обёртки ключей без отправки открытых ключей серверу');
+r = await call(A.base, '/api/profile', {}, escrowToken);
+ok(r.status === 401, 'после восстановления исходная сессия участника закрыта');
+r = await call(A.base, '/api/profile', {}, secondOldToken);
+ok(r.status === 401, 'после восстановления закрыты и остальные параллельные сессии участника');
+r = await call(A.base, '/api/login', { method: 'POST', body: { name: escrowC.name, authKey: recoveryBody.authKey } });
+const escrowNewToken = r.d.token;
+ok(r.status === 200 && r.d.saltWrap === recoveryBody.saltWrap && r.d.wrappedPriv === recoveryBody.wrappedPriv, 'новая авторизация работает, прежняя публичная ECDH-идентичность сохранена');
+r = await call(A.base, '/api/profile', { method: 'POST', body: { adminRecovery: null } }, escrowNewToken);
+ok(r.status === 200, 'участник может отозвать эскроу после входа');
+r = await call(A.base, '/api/admin/users/' + escrowId + '/recovery-escrow', {}, admin);
+ok(r.status === 404, 'после отзыва разрешения владелец теряет доступ к копии восстановления');
+r = await register(g2C, escrowNewToken);
 ok(r.status === 200, 'второй участник зарегистрировался');
 const g2 = r.d.token, g2Id = r.d.user.id;
 
