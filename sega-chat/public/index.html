@@ -87,6 +87,7 @@
 </style>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="kb-styles.css">
+<link rel="stylesheet" href="kb-rbac.css">
 </head>
 <body>
 
@@ -227,7 +228,7 @@
         <div class="bar"><div class="bar-fill" id="mem-fill"></div></div>
         <div id="mem-warn" class="warn hidden">Память почти заполнена — пора архивировать историю.</div>
       </div>
-      <button class="kb-rail-button" id="btn-kb-open" type="button" title="База знаний KB-UZNTECH"><span aria-hidden="true">▤</span><span>База знаний</span></button>
+      <button class="kb-rail-button hidden" id="btn-kb-open" type="button" title="Раздел КБ-UZNTECH"><span aria-hidden="true">▤</span><span>КБ</span></button>
       <button class="gear" id="btn-gear" type="button" title="Настройки: уведомления, звук, тема, гамма"><span data-ic="gear" data-ic-size="big"></span></button>
     </div>
     <!-- pkg3-109: приглушение списка чатов, пока открыто меню «+» (телефон) -->
@@ -385,21 +386,31 @@
 <div id="toast" class="toast hidden"></div>
 
 <!-- KB-UZNTECH — самостоятельный локальный просмотрщик. Не часть ленты чатов. -->
-<section id="kb-workspace" class="kb-workspace hidden" aria-label="База знаний KB-UZNTECH">
+<section id="kb-workspace" class="kb-workspace hidden" aria-label="КБ-UZNTECH">
   <header class="kb-header">
-    <div class="kb-brand"><span class="kb-mark">KB</span><div><strong>База знаний</strong><small>UZNTECH · просмотр структуры изделий</small></div></div>
-    <div class="kb-head-actions"><button type="button" id="kb-import-trigger" class="kb-button">Импорт data.js / JSON</button><input id="kb-file" type="file" accept=".js,.json,text/javascript,application/json" hidden><button type="button" id="kb-close" class="kb-close" aria-label="Закрыть базу знаний">×</button></div>
+    <div class="kb-brand"><span class="kb-mark">КБ</span><div><strong>КБ</strong><small>UZNTECH · структура конструкторской документации</small></div></div>
+    <div class="kb-head-actions"><div class="kb-header-usage" id="kb-header-usage" aria-label="Занято места на сервере"><span>Память сервера</span><b id="kb-mem-pct">—</b><div class="kb-mini-bar"><i id="kb-mem-fill"></i></div><small id="kb-mem-detail">Загрузка данных…</small></div><button type="button" id="kb-access-open" class="kb-button hidden">Доступ</button><button type="button" id="kb-import-trigger" class="kb-button">Проверить JSON-книгу</button><button type="button" id="kb-migration-trigger" class="kb-button hidden">Миграция ЛЭУТ</button><button type="button" id="kb-export-json" class="kb-button hidden">JSON backup</button><button type="button" id="kb-export-csv" class="kb-button hidden">CSV реестра</button><input id="kb-file" type="file" accept=".js,.json,text/javascript,application/json" hidden><button type="button" id="kb-close" class="kb-close" aria-label="Закрыть КБ">×</button></div>
   </header>
   <div class="kb-body">
     <aside class="kb-sidebar">
       <label class="kb-search-label" for="kb-search">Поиск по номеру или названию</label>
       <input id="kb-search" class="kb-search" type="search" placeholder="Например: 672661 или вал…" autocomplete="off">
+      <nav class="kb-views" aria-label="Разделы КБ">
+        <button type="button" data-kb-view="tree" class="active">Структура</button>
+        <button type="button" data-kb-view="registry">Реестр и карточки</button>
+        <button type="button" data-kb-view="issues">Замечания</button>
+        <button type="button" data-kb-view="audit">Журнал</button>
+        <button type="button" data-kb-view="counters" class="hidden">Счётчики</button>
+      </nav>
       <div class="kb-sidebar-actions"><button type="button" id="kb-expand-all">Раскрыть всё</button><button type="button" id="kb-collapse-all">Свернуть всё</button></div>
       <div id="kb-stats" class="kb-stats"></div>
-      <div class="kb-note">Начальная структура выдаётся после входа. Копия и импорт сохраняются в браузере; пока нет синхронизации изменений между участниками.</div>
+      <div class="kb-note">Данные КБ загружаются и сохраняются на сервере SEGA-CHAT. Исходная строка импорта хранится отдельно от проверенных полей карточки; исправления и действия фиксируются в журнале. Доступ проверяется сервером по назначенной роли.</div>
       <div id="kb-status" class="kb-status" role="status"></div>
     </aside>
     <main class="kb-content"><div id="kb-tree" class="kb-tree"></div></main>
+  </div>
+  <div id="kb-access-dialog" class="kb-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="kb-access-title">
+    <div class="kb-dialog-card"><header><div><strong id="kb-access-title">Участники КБ</strong><small>Роли применяются на сервере</small></div><button type="button" id="kb-access-close" aria-label="Закрыть">×</button></header><div id="kb-access-list" class="kb-access-list"></div><footer><span id="kb-access-status" role="status"></span><button type="button" id="kb-access-save" class="kb-button">Сохранить права</button></footer></div>
   </div>
 </section>
 

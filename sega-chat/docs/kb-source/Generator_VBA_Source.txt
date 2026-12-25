@@ -1,0 +1,295 @@
+ИЗВЛЕЧЁННЫЕ ПРОЦЕДУРЫ VBA
+Источник: Generator_app(1).xlsm
+Примечание: это текстовое извлечение модулей VBA. Модуль 3 содержит комментарии, отображающиеся в исходном потоке с повреждённой кодировкой; исполняемые инструкции и строковые литералы проверены по извлечённому потоку.
+
+Attribute VB_Name = "Module1"
+Option Explicit
+
+Sub Generate_Detail_Number()
+    Dim ws As Worksheet, historyWs As Worksheet
+    Dim prefix As String, group As String, currentNum As String
+    Dim newNumber As String, lastRow As Long
+    Dim itemName As String, parentAssembly As String
+
+    ' Настройка листов
+    Set ws = ThisWorkbook.Sheets("Генератор")
+    Set historyWs = ThisWorkbook.Sheets("STORY")
+    
+    ' Получаем данные со строки 2
+    prefix = ws.Range("B2").Value
+    group = Format(ws.Range("C2").Value, "000")
+    
+    ' Проверяем, не достигнут ли лимит 999
+    If ws.Range("D2").Value >= 999 Then
+        ws.Range("D2").Value = 1
+        ws.Range("C2").Value = ws.Range("C2").Value + 2
+    Else
+        ws.Range("D2").Value = ws.Range("D2").Value + 1
+    End If
+    
+    ' Получаем обновленные данные
+    group = Format(ws.Range("C2").Value, "000")
+    currentNum = Format(ws.Range("D2").Value, "000")
+    
+    ' Формируем полный номер
+    newNumber = prefix & group & "." & currentNum
+    
+    ' Запрашиваем наименование
+    itemName = InputBox("Введите наименование для новой детали:", "Ввод наименования", "Деталь")
+    If Trim(itemName) = "" Then
+        MsgBox "Наименование не может быть пустым. Операция отменена.", vbExclamation
+        Exit Sub
+    End If
+    
+    ' Спрашиваем номер родительской СБ
+    parentAssembly = InputBox("Введите номер родительской СБ (если есть, иначе оставьте пустым):", "Входимость")
+
+    ' === ИЗМЕНЕНИЯ ЗДЕСЬ ===
+    ' Запись в историю
+    lastRow = historyWs.Cells(historyWs.Rows.Count, "A").End(xlUp).Row + 1
+    
+    ' Записываем данные в правильные колонки
+    historyWs.Cells(lastRow, "A").Value = newNumber         ' Номер в колонку A
+    historyWs.Cells(lastRow, "B").Value = Now()             ' НОВОЕ: Дата и время в колонку B
+    historyWs.Cells(lastRow, "C").Value = "Деталь"          ' НОВОЕ: Тип в колонку C
+    historyWs.Cells(lastRow, "D").Value = itemName          ' Наименование в колонку D
+    historyWs.Cells(lastRow, "F").Value = parentAssembly    ' Входимость в колонку F
+    ' =====================
+    
+    ' Вывод сообщения
+    MsgBox "Создана деталь:" & vbCrLf & vbCrLf & newNumber & " - " & itemName, vbInformation, "Готово"
+End Sub
+
+
+Attribute VB_Name = "Module2"
+Option Explicit
+
+Sub Generate_SB_Number()
+    Dim ws As Worksheet, historyWs As Worksheet
+    Dim prefix As String, group As String, currentNum As String
+    Dim newNumber As String, lastRow As Long
+    Dim itemName As String, parentAssembly As String
+    
+    ' Настройка листов
+    Set ws = ThisWorkbook.Sheets("Генератор")
+    Set historyWs = ThisWorkbook.Sheets("STORY")
+    
+    ' Получаем данные со строки 3
+    prefix = ws.Range("B3").Value
+    group = Format(ws.Range("C3").Value, "000")
+    
+    ' Проверяем, не достигнут ли лимит 999
+    If ws.Range("D3").Value >= 999 Then
+        ws.Range("D3").Value = 1
+        ws.Range("C3").Value = ws.Range("C3").Value + 2
+    Else
+        ws.Range("D3").Value = ws.Range("D3").Value + 1
+    End If
+    
+    ' Получаем обновленные данные
+    group = Format(ws.Range("C3").Value, "000")
+    currentNum = Format(ws.Range("D3").Value, "000")
+    
+    ' Формируем полный номер
+    newNumber = prefix & group & "." & currentNum
+    
+    ' Запрашиваем наименование
+    itemName = InputBox("Введите наименование для новой сборочной единицы:", "Ввод наименования", "Сборка")
+    If Trim(itemName) = "" Then
+        MsgBox "Наименование не может быть пустым. Операция отменена.", vbExclamation
+        Exit Sub
+    End If
+    
+    ' Спрашиваем номер родительской СБ
+    parentAssembly = InputBox("Введите номер родительской СБ (если есть, иначе оставьте пустым):", "Входимость")
+
+    ' === ИЗМЕНЕНИЯ ЗДЕСЬ ===
+    ' Запись в историю
+    lastRow = historyWs.Cells(historyWs.Rows.Count, "A").End(xlUp).Row + 1
+    
+    ' Записываем данные в правильные колонки
+    historyWs.Cells(lastRow, "A").Value = newNumber                ' Номер в колонку A
+    historyWs.Cells(lastRow, "B").Value = Now()                    ' НОВОЕ: Дата и время в колонку B
+    historyWs.Cells(lastRow, "C").Value = "Сборочная единица"      ' НОВОЕ: Тип в колонку C
+    historyWs.Cells(lastRow, "D").Value = itemName                 ' Наименование в колонку D
+    historyWs.Cells(lastRow, "F").Value = parentAssembly           ' Входимость в колонку F
+    ' =====================
+    
+    ' Вывод сообщения
+    MsgBox "Создана сборочная единица:" & vbCrLf & vbCrLf & newNumber & " - " & itemName, vbInformation, "Готово"
+End Sub
+
+
+Attribute VB_Name = "Module3"
+Option Explicit
+
+' --- ??????? ?????? ??? ??????? ????????? ---
+Sub LaunchStructureView()
+    Dim dataFilePath As String
+    Dim htmlFilePath As String
+    
+    ' ????????? ???? ? ?????? (????? ? ??? ?? ?????)
+    dataFilePath = ThisWorkbook.Path & "\data.js"
+    htmlFilePath = ThisWorkbook.Path & "\generator.html"
+    
+    ' ?????????, ??? HTML-???? ?? ?????
+    If Dir(htmlFilePath) = "" Then
+        MsgBox "???? generator.html ?? ?????? ? ????? ? Excel-??????.", vbCritical, "??????"
+        Exit Sub
+    End If
+    
+    ' ?????????? ?????? ? ????????? ? ???? data.js
+    WriteStructureToJsFile dataFilePath
+    
+    ' ????????? HTML-???? ? ???????? ?? ?????????
+    On Error Resume Next
+    ThisWorkbook.FollowHyperlink htmlFilePath
+    If Err.Number <> 0 Then
+        MsgBox "?? ??????? ????????????? ??????? ???????. ??????????, ???????? ???? " & htmlFilePath & " ???????.", vbExclamation
+    End If
+    On Error GoTo 0
+    
+End Sub
+
+' --- ????? ??????? ??? ?????????? ???? ????????? (???????????? ??? ???) ---
+Private Sub WriteStructureToJsFile(ByVal filePath As String)
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim i As Long
+    Dim jsonString As String
+    Dim fso As Object
+    Dim ts As Object
+    
+    Dim itemId As String, parentId As String, itemName As String
+    
+    ' ??? ?????? ????? ? ???????
+    On Error Resume Next
+    Set ws = ThisWorkbook.Sheets("STORY")
+    If ws Is Nothing Then
+        MsgBox "???? ? ????????? 'STORY' ?? ??????!", vbCritical, "??????"
+        Exit Sub
+    End If
+    On Error GoTo 0
+    
+    ' ????????: ??????? ????????? ?????? ?? ??????? A (?????????? ?????)
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+    
+    If lastRow < 2 Then
+        MsgBox "?? ????? 'STORY' ?? ??????? ?????? ??? ?????????? ?????????.", vbExclamation
+        Exit Sub
+    End If
+    
+    ' ???????? ?????? ? ??????? JSON (??????? ??? JavaScript)
+    jsonString = "[" ' ????????? ??????
+    
+    For i = 2 To lastRow
+        ' === ????????: ????? ??????? ????????????? ????? ????????? ===
+        itemId = ws.Cells(i, "A").Value      ' ID ?? ??????? A
+        parentId = ws.Cells(i, "F").Value    ' ???????? ?? ??????? F
+        itemName = ws.Cells(i, "D").Value    ' ???????????? ?? ??????? D
+        ' =============================================================
+        
+        ' ???????? ??????? ? ????????????, ????? ?? ??????? JSON
+        itemName = Replace(itemName, """", "\""")
+        
+        ' ????????? ?????? ?? ????????, ???? ? ???? ???? ID
+        If Len(Trim(itemId)) > 0 Then
+            jsonString = jsonString & "{"
+            jsonString = jsonString & """id"":""" & itemId & ""","
+            jsonString = jsonString & """parent"":""" & parentId & ""","
+            jsonString = jsonString & """name"":""" & itemName & """"
+            jsonString = jsonString & "},"
+        End If
+    Next i
+    
+    ' ??????? ????????? ?????? ???????
+    If Right(jsonString, 1) = "," Then
+        jsonString = Left(jsonString, Len(jsonString) - 1)
+    End If
+    
+    jsonString = jsonString & "]" ' ????????? ??????
+    
+    ' ?????????? ??? ? ???? data.js
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    Set ts = fso.CreateTextFile(filePath, True, True) ' True ? ????? ??? UTF-8
+    ts.Write "var structureData = " & jsonString & ";"
+    ts.Close
+    
+    Set ts = Nothing
+    Set fso = Nothing
+End Sub
+
+
+Attribute VB_Name = "Module4"
+Option Explicit
+
+' =================================================================
+' === МАКРОС ДЛЯ БЕЗОПАСНОГО УДАЛЕНИЯ СЛУЧАЙНОГО НОМЕРА ===
+' =================================================================
+Sub DeleteItem()
+    Dim itemToDelete As String
+    Dim storyWs As Worksheet, generatorWs As Worksheet
+    Dim foundCell As Range
+    Dim confirmation As VbMsgBoxResult
+    Dim itemName As String
+    
+    ' 1. Спрашиваем у пользователя, какой номер нужно удалить
+    itemToDelete = InputBox("Пожалуйста, введите ПОЛНЫЙ номер элемента, который нужно удалить (например, ЛЭУТ.001.005):", "Удаление элемента")
+    
+    ' Если пользователь нажал "Отмена" или ничего не ввел
+    If Trim(itemToDelete) = "" Then
+        Exit Sub
+    End If
+    
+    ' 2. Настраиваем листы
+    Set storyWs = ThisWorkbook.Sheets("STORY")
+    Set generatorWs = ThisWorkbook.Sheets("Генератор")
+    
+    ' 3. Ищем этот номер в колонке "A" на листе "STORY"
+    Set foundCell = storyWs.Columns("A").Find(What:=itemToDelete, LookIn:=xlValues, LookAt:=xlWhole)
+    
+    ' 4. Проверяем, был ли номер найден
+    If Not foundCell Is Nothing Then
+        ' Номер найден. Спрашиваем подтверждение перед удалением
+        itemName = storyWs.Cells(foundCell.Row, "D").Value ' Получаем наименование для большей ясности
+        
+        confirmation = MsgBox("Найден элемент:" & vbCrLf & vbCrLf & _
+                              "Номер: " & itemToDelete & vbCrLf & _
+                              "Наименование: " & itemName & vbCrLf & vbCrLf & _
+                              "Вы уверены, что хотите НАВСЕГДА удалить эту запись и откатить счетчик?", _
+                              vbYesNo + vbQuestion + vbDefaultButton2, "Подтверждение удаления")
+        
+        If confirmation = vbYes Then
+            ' Пользователь подтвердил удаление
+            
+            ' 5. Определяем, деталь это или СБ, и откатываем правильный счетчик
+            ' Разбираем номер на части: "ЛЭУТ", "001", "005"
+            Dim parts() As String
+            parts = Split(itemToDelete, ".")
+            
+            If UBound(parts) = 2 Then ' Убедимся, что номер имеет правильный формат
+                Select Case parts(1) ' Проверяем префикс (среднюю часть)
+                    Case "001"
+                        ' Это деталь, уменьшаем счетчик в ячейке D2
+                        generatorWs.Range("D2").Value = generatorWs.Range("D2").Value - 1
+                    Case "002"
+                        ' Это СБ, уменьшаем счетчик в ячейке D3
+                        generatorWs.Range("D3").Value = generatorWs.Range("D3").Value - 1
+                End Select
+            End If
+            
+            ' 6. Удаляем всю строку с листа "STORY"
+            foundCell.EntireRow.Delete
+            
+            MsgBox "Элемент '" & itemToDelete & "' успешно удален. Счетчик на листе 'Генератор' скорректирован.", vbInformation, "Готово"
+        Else
+            ' Пользователь нажал "Нет"
+            MsgBox "Операция отменена.", vbInformation
+        End If
+        
+    Else
+        ' Номер не был найден
+        MsgBox "Элемент с номером '" & itemToDelete & "' не найден на листе 'STORY'.", vbExclamation, "Ошибка"
+    End If
+End Sub
+

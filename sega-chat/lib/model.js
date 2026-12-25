@@ -6,7 +6,7 @@
 
 const crypto = require('crypto');
 
-const DB_VERSION = 3;
+const DB_VERSION = 5;
 
 function emptyDb() {
   return {
@@ -31,6 +31,16 @@ function emptyDb() {
     bondReqs: [],   // pkg3-47: { id, from, to, chat, createdAt, state:'pending'|'accepted'|'declined' }
     invitePolicy: { globalOff: false, blockedUsers: [], blockedChats: [] },  // pkg3-45/48
     adminLog: [],   // pkg3-45: журнал администратора { at, by, what }
+    kbAccess: {},   // KB-UZNTECH: userId -> admin|editor|reader (separate from messenger admin)
+    kbAdminId: null, // KB-UZNTECH: initial owner, migrates to the first existing messenger admin
+    kbItems: [],    // normalized KB document cards; raw workbook values remain in each sourceRecord
+    kbUsages: [],   // normalized, unique child->assembly edges
+    kbCounters: { detail: null, assembly: null, groupIncrement: 2 },
+    kbAudit: [],
+    kbIssues: [],
+    kbLegacyMap: [],
+    kbImportState: { status: 'empty', sourceHash: null, importedAt: null, importedBy: null, sourceFile: null },
+    kbRevision: 0,   // monotonic revision invalidates client-side structure caches after server edits
     emergencyRegUntil: 0,  // pkg3-45: до какого момента открыта аварийная регистрация по кодовой фразе
     archives: [],   // { file, createdAt, count, bytes, chat }
     seq: 0,
@@ -74,6 +84,21 @@ function migrate(db) {
   if (!db.chg) db.chg = 0;
   if (!Array.isArray(db.changes)) db.changes = [];
   if (!Array.isArray(db.backups)) db.backups = [];
+  if (!db.kbAccess || typeof db.kbAccess !== 'object' || Array.isArray(db.kbAccess)) db.kbAccess = {};
+  if (!Array.isArray(db.kbItems)) db.kbItems = [];
+  if (!Array.isArray(db.kbUsages)) db.kbUsages = [];
+  if (!Array.isArray(db.kbAudit)) db.kbAudit = [];
+  if (!Array.isArray(db.kbIssues)) db.kbIssues = [];
+  if (!Array.isArray(db.kbLegacyMap)) db.kbLegacyMap = [];
+  if (!db.kbCounters || typeof db.kbCounters !== 'object' || Array.isArray(db.kbCounters)) db.kbCounters = { detail: null, assembly: null, groupIncrement: 2 };
+  if (!Number.isInteger(db.kbCounters.groupIncrement) || db.kbCounters.groupIncrement < 1 || db.kbCounters.groupIncrement > 99) db.kbCounters.groupIncrement = 2;
+  if (!db.kbImportState || typeof db.kbImportState !== 'object' || Array.isArray(db.kbImportState)) db.kbImportState = { status: 'empty', sourceHash: null, importedAt: null, importedBy: null, sourceFile: null };
+  if (!Number.isSafeInteger(db.kbRevision) || db.kbRevision < 0) db.kbRevision = 0;
+  if (!db.users.some(u => u.id === db.kbAdminId)) db.kbAdminId = (db.users.find(u => u.isAdmin) || {}).id || null;
+  for (const [uid, role] of Object.entries(db.kbAccess)) {
+    if (!db.users.some(u => u.id === uid) || !['admin', 'editor', 'reader'].includes(role)) delete db.kbAccess[uid];
+  }
+  if (db.kbAdminId && !['admin', 'editor', 'reader'].includes(db.kbAccess[db.kbAdminId])) db.kbAccess[db.kbAdminId] = 'admin';
   if (!Array.isArray(db.resets)) db.resets = [];   // pkg3-135: ссылки сброса пароля
   // pkg3-154: синхронизация папок. Старые базы получают пустые коллекции без
   // переноса переписки; ключи папок сюда не попадают (только зашифрованные свёртки).

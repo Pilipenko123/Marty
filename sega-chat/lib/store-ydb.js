@@ -174,13 +174,21 @@ function createYdbStore(opts = {}) {
     // записи — раньше они держались только в памяти экземпляра и терялись при
     // перезапуске функции (в файле связи восстанавливались из invitedBy, а вот
     // принятые запросы и нерешённые запросы исчезали бесследно)
-    b: db.bonds, q: db.bondReqs, x49: !!db.dmSaved49 });
+    b: db.bonds, q: db.bondReqs, x49: !!db.dmSaved49,
+    kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null,
+    kbCounters: db.kbCounters || { detail: null, assembly: null, groupIncrement: 2 },
+    kbImportState: db.kbImportState || { status: 'empty' }, kbRevision: db.kbRevision || 0 });
 
   function takeSnapshot() {
     return {
       users: new Map(db.users.map(u => [u.id, userFp(u)])),
       chats: new Map(db.chats.map(c => [c.id, JSON.stringify(c)])),
       archives: new Set(db.archives.map(a => a.file)),
+      kbItems: new Map((db.kbItems || []).map(item => [item.id, JSON.stringify(item)])),
+      kbUsages: new Map((db.kbUsages || []).map(usage => [usage.id, JSON.stringify(usage)])),
+      kbAudit: new Map((db.kbAudit || []).map(entry => [entry.id, JSON.stringify(entry)])),
+      kbIssues: new Map((db.kbIssues || []).map(entry => [entry.id, JSON.stringify(entry)])),
+      kbLegacyMap: new Map((db.kbLegacyMap || []).map(entry => [entry.id, JSON.stringify(entry)])),
       sessions: new Map(),
       messages: new Map(),
       stats: new Map(Object.entries(db.stats.chats).map(([k, v]) => [k, Object.assign({}, v)])),
@@ -205,6 +213,11 @@ function createYdbStore(opts = {}) {
     db.chats = parseDocs(await queryPk('chat'), 'chat').map(d => d.value);
     db.archives = parseDocs(await queryPk('arcidx'), 'arcidx').map(d => d.value)
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    db.kbItems = parseDocs(await queryPk('kbitem'), 'kbitem').map(d => d.value);
+    db.kbUsages = parseDocs(await queryPk('kbusage'), 'kbusage').map(d => d.value);
+    db.kbAudit = parseDocs(await queryPk('kbaudit'), 'kbaudit').map(d => d.value);
+    db.kbIssues = parseDocs(await queryPk('kbissue'), 'kbissue').map(d => d.value);
+    db.kbLegacyMap = parseDocs(await queryPk('kbmap'), 'kbmap').map(d => d.value);
   }
 
   async function loadStats() {
@@ -263,6 +276,11 @@ function createYdbStore(opts = {}) {
     if (Array.isArray(core.bonds)) db.bonds = core.bonds;
     if (Array.isArray(core.bondReqs)) db.bondReqs = core.bondReqs;
     db.dmSaved49 = !!core.dmSaved49;
+    if (core.kbAccess && typeof core.kbAccess === 'object' && !Array.isArray(core.kbAccess)) db.kbAccess = core.kbAccess;
+    if (typeof core.kbAdminId === 'string') db.kbAdminId = core.kbAdminId;
+    if (core.kbCounters && typeof core.kbCounters === 'object') db.kbCounters = core.kbCounters;
+    if (core.kbImportState && typeof core.kbImportState === 'object') db.kbImportState = core.kbImportState;
+    db.kbRevision = Number.isSafeInteger(core.kbRevision) && core.kbRevision >= 0 ? core.kbRevision : 0;
     db.seq = num(m.seq);
     db.gen = num(m.gen);
     db.chg = num(m.chg);
@@ -473,6 +491,24 @@ function createYdbStore(opts = {}) {
     // удалённые архивы убираем и из индекса, иначе после перечитывания они «воскреснут»
     const aliveFiles = new Set(db.archives.map(a => a.file));
     for (const f of snap.archives) if (!aliveFiles.has(f)) { jobs.push(() => delDoc('arcidx', f)); dirChanged = true; }
+    // KB-UZNTECH: карточки, нормализованные связи, журнал и карта миграции живут
+    // отдельными документами в той же таблице; не раздуваем общую meta-запись.
+    for (const [pk, rows, before] of [
+      ['kbitem', db.kbItems || [], snap.kbItems],
+      ['kbusage', db.kbUsages || [], snap.kbUsages],
+      ['kbaudit', db.kbAudit || [], snap.kbAudit],
+      ['kbissue', db.kbIssues || [], snap.kbIssues],
+      ['kbmap', db.kbLegacyMap || [], snap.kbLegacyMap]
+    ]) {
+      const alive = new Set();
+      for (const row of rows) {
+        const id = String(row.id || '');
+        if (!id) continue;
+        alive.add(id);
+        if (before.get(id) !== JSON.stringify(row)) { jobs.push(() => putDoc(pk, id, row)); dirChanged = true; }
+      }
+      for (const id of before.keys()) if (!alive.has(id)) { jobs.push(() => delDoc(pk, id)); dirChanged = true; }
+    }
     // счётчики чатов
     for (const [id, curSt] of Object.entries(db.stats.chats)) {
       const was = snap.stats.get(id) || { n: 0, b: 0, t: 0 };
@@ -513,7 +549,10 @@ function createYdbStore(opts = {}) {
       sets.push('#d = :d'); names['#d'] = 'd';
       values[':d'] = S(JSON.stringify({ version: db.version, createdAt: db.createdAt, room: db.room, serverSecret: db.serverSecret, upBytes: db.upBytes || 0,
         invites: db.invites, invitePolicy: db.invitePolicy, adminLog: db.adminLog, emergencyRegUntil: db.emergencyRegUntil || 0,
-        bonds: db.bonds, bondReqs: db.bondReqs, dmSaved49: !!db.dmSaved49 }));   // pkg3-49: связи, запросы и флаг переноса — в облако
+        bonds: db.bonds, bondReqs: db.bondReqs, dmSaved49: !!db.dmSaved49,
+        kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null,
+        kbCounters: db.kbCounters || { detail: null, assembly: null, groupIncrement: 2 },
+        kbImportState: db.kbImportState || { status: 'empty' }, kbRevision: db.kbRevision || 0 }));   // KB-UZNTECH settings share the common YDB record
     }
     if (db.seq !== snap.seq) { adds.push('#seq :dseq'); names['#seq'] = 'seq'; values[':dseq'] = N(db.seq - snap.seq); }
     if (db.gen !== snap.gen) { adds.push('#gen :dgen'); names['#gen'] = 'gen'; values[':dgen'] = N(db.gen - snap.gen); }
@@ -582,6 +621,89 @@ function createYdbStore(opts = {}) {
     },
     load, flush, loadSince, loadChats, getMessage,
     pushChange, loadChanges, trimChanges,
+    async reserveKbImport(sourceHash, ttlMs = 120000) {
+      const now = Date.now();
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S('import-lock'), hash: S(sourceHash), expires: N(now + ttlMs) }, {
+          ConditionExpression: 'attribute_not_exists(pk) OR #exp < :now',
+          ExpressionAttributeNames: { '#exp': 'expires' }, ExpressionAttributeValues: { ':now': N(now) }
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
+    /** Distributed compare-and-swap counter. A cancelled form never calls this. */
+    async getKbNumberState(type) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const item = (await ydb.get(table, K('kbctl', 'counter-' + type))).Item;
+      if (!item) return null;
+      return { group: num(item.g), sequence: num(item.s), groupIncrement: num(item.r) || 2 };
+    },
+    async setKbNumberState(type, expected, next) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const key = K('kbctl', 'counter-' + type);
+      if (expected && expected.present) {
+        try {
+          await ydb.update(table, key, {
+            UpdateExpression: 'SET #g = :ng, #s = :ns, #r = :nr',
+            ConditionExpression: '#g = :g AND #s = :s AND #r = :r',
+            ExpressionAttributeNames: { '#g': 'g', '#s': 's', '#r': 'r' },
+            ExpressionAttributeValues: { ':g': N(expected.group), ':s': N(expected.sequence), ':r': N(expected.groupIncrement), ':ng': N(next.group), ':ns': N(next.sequence), ':nr': N(next.groupIncrement) }
+          });
+          return true;
+        } catch (error) {
+          if (error instanceof YdbError && error.conditionFailed) return false;
+          throw error;
+        }
+      }
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S('counter-' + type), g: N(next.group), s: N(next.sequence), r: N(next.groupIncrement) }, { ConditionExpression: 'attribute_not_exists(pk)' });
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
+    async reserveKbNumber(type, initial, groupIncrement = 2) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const sk = 'counter-' + type;
+      const initGroup = Number(initial && initial.group), initSequence = Number(initial && initial.sequence);
+      const rollover = Number.isInteger(groupIncrement) && groupIncrement >= 1 && groupIncrement <= 99 ? groupIncrement : 2;
+      if (!Number.isInteger(initGroup) || initGroup < 0 || initGroup > 999 || !Number.isInteger(initSequence) || initSequence < 0 || initSequence > 999) throw new Error('Счётчик КБ не настроен или имеет неверный формат');
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S(sk), g: N(initGroup), s: N(initSequence), r: N(rollover) }, { ConditionExpression: 'attribute_not_exists(pk)' });
+      } catch (error) {
+        if (!(error instanceof YdbError) || !error.conditionFailed) throw error;
+      }
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const current = (await ydb.get(table, K('kbctl', sk))).Item;
+        if (!current) throw new Error('Не удалось прочитать счётчик КБ');
+        const group = num(current.g), sequence = num(current.s), step = num(current.r) || rollover;
+        let nextGroup = group, nextSequence;
+        if (sequence >= 999) { nextGroup += step; nextSequence = 1; }
+        else nextSequence = sequence + 1;
+        if (nextGroup > 999) throw new Error('Группа обозначений исчерпана; обратитесь к администратору КБ');
+        try {
+          await ydb.update(table, K('kbctl', sk), {
+            UpdateExpression: 'SET #g = :ng, #s = :ns',
+            ConditionExpression: '#g = :g AND #s = :s',
+            ExpressionAttributeNames: { '#g': 'g', '#s': 's' },
+            ExpressionAttributeValues: { ':g': N(group), ':s': N(sequence), ':ng': N(nextGroup), ':ns': N(nextSequence) }
+          });
+          return {
+            designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
+            counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true }
+          };
+        } catch (error) {
+          if (error instanceof YdbError && error.conditionFailed) continue;
+          throw error;
+        }
+      }
+      throw new Error('Не удалось атомарно получить номер. Повторите запрос.');
+    },
+
 
     async getSession(token) {
       // pkg3-40: пустой опрос не стоит обращения к базе — тёплый экземпляр

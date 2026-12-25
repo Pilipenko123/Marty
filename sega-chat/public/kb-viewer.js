@@ -1,9 +1,10 @@
-/* KB-UZNTECH: isolated, browser-local first-stage structure viewer. */
+/* KB-UZNTECH: isolated first-stage structure viewer and role manager. */
 (function () {
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '' };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started', issueRecheckPreview: null, counters: [] };
+  const storageKey = () => KEY + ':' + (state.userId || 'unknown') + ':' + (state.dataVersion || 'seed-v1');
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
@@ -24,131 +25,586 @@
     const el = $('kb-status'); if (!el) return;
     el.textContent = text || ''; el.classList.toggle('error', !!bad);
   }
+  function formatBytes(value) {
+    const n = Math.max(0, Number(value) || 0);
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' КБ';
+    if (n < 1024 * 1024 * 1024) return (n / 1048576).toFixed(1) + ' МБ';
+    return (n / 1073741824).toFixed(2) + ' ГБ';
+  }
+  function updateUsage(usage) {
+    if (!usage) return;
+    const pct = Math.max(0, Math.min(100, Number(usage.percent) || 0));
+    $('kb-mem-pct').textContent = pct + '%';
+    $('kb-mem-fill').style.width = pct + '%';
+    $('kb-mem-fill').classList.toggle('hot', pct >= 80);
+    $('kb-mem-detail').textContent = formatBytes(usage.bytes) + ' из ' + formatBytes(usage.limit);
+  }
+  function updateExportVisibility(role) {
+    const allowed = ['admin', 'editor'].includes(role);
+    ['kb-export-json', 'kb-export-csv'].forEach(id => $(id).classList.toggle('hidden', !allowed));
+  }
   function saveRecords(records) {
-    try { localStorage.setItem(KEY, JSON.stringify(records)); }
+    try { localStorage.setItem(storageKey(), JSON.stringify(records)); }
     catch (_) { throw new Error('Недостаточно места в хранилище браузера — импорт не сохранён'); }
   }
   function useRecords(records) {
     state.records = records;
     state.tree = KBStructure.buildStructureTree(records);
+    const known = new Set(state.tree.errors.map(issue => [issue.type, issue.itemId, issue.value || ''].join('|')));
+    for (const issue of state.serverIssues || []) {
+      const key = [issue.type, issue.itemId, issue.value || ''].join('|');
+      if (!known.has(key)) { state.tree.errors.push(issue); known.add(key); }
+    }
+    state.tree.stats.errors = state.tree.errors.length;
     state.opened.clear();
     draw();
   }
+  function clearLocalData() {
+    try { localStorage.removeItem(storageKey()); } catch (_) {}
+    state.records = []; state.tree = null; state.opened.clear();
+  }
   function loadSaved() {
     try {
-      const raw = localStorage.getItem(KEY);
+      const raw = localStorage.getItem(storageKey());
       if (!raw) return false;
       useRecords(KBStructure.normalizeStructureRows(JSON.parse(raw)));
       return true;
-    } catch (_) { localStorage.removeItem(KEY); return false; }
+    } catch (_) { try { localStorage.removeItem(storageKey()); } catch (e) {} return false; }
   }
   function markMatchesAndAncestors(query) {
-    const matching = new Set();
-    if (!query) return matching;
+    const hits = new Set();
+    if (!query) return { hits, reveal: hits };
     const q = query.toLocaleLowerCase('ru');
-    for (const item of state.records) if ((item.id + ' ' + item.name).toLocaleLowerCase('ru').includes(q)) matching.add(item.id);
-    for (const id of [...matching]) {
+    for (const item of state.records) if ((item.designation + ' ' + item.name).toLocaleLowerCase('ru').includes(q)) hits.add(item.id);
+    const reveal = new Set(hits);
+    for (const id of hits) {
       const todo = [id], visited = new Set();
       while (todo.length) {
         const current = todo.pop(); if (visited.has(current)) continue; visited.add(current);
         const item = state.tree.map.get(current);
         if (!item) continue;
         for (const parentId of item.parents) {
-          if (state.tree.map.has(parentId)) { matching.add(parentId); todo.push(parentId); }
+          const parent = state.tree.byDesignation.get(parentId);
+          if (parent) { reveal.add(parent.id); todo.push(parent.id); }
         }
       }
     }
-    return matching;
+    return { hits, reveal };
   }
-  function nodeHtml(node, path, reveal) {
+  function nodeHtml(node, path, reveal, hits) {
     const cycle = path.has(node.id);
-    const children = cycle ? [] : node.children;
+    const allChildren = cycle ? [] : node.children;
+    const children = state.query ? allChildren.filter(child => reveal.has(child.id)) : allChildren;
     const hasChildren = children.length > 0;
-    const isOpen = hasChildren && (state.opened.has(node.id) || (reveal && reveal.has(node.id)));
+    const isOpen = hasChildren && (state.opened.has(node.id) || (state.query && reveal.has(node.id)));
     const nextPath = new Set(path); nextPath.add(node.id);
-    const highlighted = reveal && reveal.has(node.id) && state.query;
+    const highlighted = hits && hits.has(node.id);
     const label = esc(node.name || 'Без наименования');
-    const childBody = isOpen ? '<div class="kb-children">' + children.map(child => nodeHtml(child, nextPath, reveal)).join('') + '</div>' : '';
+    const code = esc(node.designation || 'Без обозначения');
+    const childBody = isOpen ? '<div class="kb-children">' + children.map(child => nodeHtml(child, nextPath, reveal, hits)).join('') + '</div>' : '';
     return '<div class="kb-node' + (highlighted ? ' is-match' : '') + '">' +
       '<div class="kb-node-row">' +
       (hasChildren ? '<button class="kb-toggle" type="button" data-kb-toggle="' + esc(node.id) + '" aria-expanded="' + isOpen + '" aria-label="' + (isOpen ? 'Свернуть' : 'Раскрыть') + '">' + (isOpen ? '−' : '+') + '</button>' : '<span class="kb-toggle-spacer"></span>') +
-      '<span class="kb-node-code">' + esc(node.id) + '</span><span class="kb-node-name">' + label + '</span>' +
+      '<span class="kb-node-code">' + code + '</span><span class="kb-node-name">' + label + '</span>' +
       (node.parents.length > 1 ? '<span class="kb-multiparent" title="Несколько родителей">' + node.parents.length + ' род.</span>' : '') +
       (cycle ? '<span class="kb-cycle">цикл</span>' : '') +
       '</div>' + childBody + '</div>';
   }
-  function draw() {
-    const treeEl = $('kb-tree'), statsEl = $('kb-stats');
-    if (!treeEl || !state.tree) return;
-    const t = state.tree, query = state.query.trim(), reveal = markMatchesAndAncestors(query);
-    const groups = [
-      ['Основные изделия', t.mainRoots],
-      ['Прочие изделия и компоненты', t.otherRoots],
-      ['Связанные циклом записи', t.detached]
-    ];
-    if (query) {
-      const matches = state.records.filter(x => (x.id + ' ' + x.name).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
-      if (!matches.length) treeEl.innerHTML = '<div class="kb-empty">Ничего не найдено по запросу «' + esc(query) + '».</div>';
-      else treeEl.innerHTML = '<div class="kb-section-title">Результаты поиска · ' + matches.length + '</div>' + matches.map(item => {
-        const parentText = item.parents.length ? item.parents.join(', ') : 'Корневой элемент';
-        return '<article class="kb-result"><strong>' + esc(item.id) + '</strong><span>' + esc(item.name || 'Без наименования') + '</span><small>Родители: ' + esc(parentText) + '</small></article>';
-      }).join('');
-    } else {
-      treeEl.innerHTML = groups.filter(g => g[1].length).map(([title, nodes]) => '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + nodes.length + '</span></h2><div class="kb-root-list">' + nodes.map(node => nodeHtml(node, new Set(), reveal)).join('') + '</div></section>').join('') || '<div class="kb-empty">В структуре пока нет корневых записей.</div>';
+  function errorHtml(issue) {
+    const item = state.tree.map.get(issue.itemId) || {};
+    const code = item.designation || 'Без обозначения';
+    return '<article class="kb-issue"><span class="kb-issue-tag">' + esc(issue.text) + '</span><strong>' + esc(code) + '</strong>' +
+      (issue.value ? '<small>Проблемное значение: ' + esc(issue.value) + '</small>' : '') + '</article>';
+  }
+  function drawViewNav() {
+    document.querySelectorAll('[data-kb-view]').forEach(button => button.classList.toggle('active', button.dataset.kbView === state.view));
+    $('kb-expand-all').classList.toggle('hidden', state.view !== 'tree');
+    $('kb-collapse-all').classList.toggle('hidden', state.view !== 'tree');
+  }
+  function drawRegistry() {
+    const q = state.query.toLocaleLowerCase('ru');
+    const items = state.items.filter(item => (!state.typeFilter || item.type === state.typeFilter) && (!state.statusFilter || item.status === state.statusFilter) && (item.designation + ' ' + item.name + ' ' + item.parents.join(' ')).toLocaleLowerCase('ru').includes(q));
+    items.sort((a, b) => String(a[state.sortBy] || '').localeCompare(String(b[state.sortBy] || ''), 'ru'));
+    $('kb-stats').innerHTML = '<b>' + items.length + '</b> карточек в выборке · <b>' + (state.persisted ? 'серверный реестр' : 'исходный список') + '</b>';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Реестр КБ</h2><p>Откройте карточку для просмотра или редактирования. Обозначения меняются только отдельной контролируемой миграцией.</p></div>' +
+      (state.persisted && ['admin', 'editor'].includes(state.role) ? '<div class="kb-register-head-actions"><span class="kb-register-role">Редактирование доступно</span><button class="kb-button" data-kb-create>Создать карточку</button></div>' : '') + '</div>' +
+      '<div class="kb-register-filters"><select id="kb-filter-type"><option value="">Все типы</option><option value="detail"' + (state.typeFilter === 'detail' ? ' selected' : '') + '>Детали</option><option value="assembly"' + (state.typeFilter === 'assembly' ? ' selected' : '') + '>Сборочные единицы</option><option value="unknown/legacy"' + (state.typeFilter === 'unknown/legacy' ? ' selected' : '') + '>Не определён / legacy</option></select><select id="kb-filter-status"><option value="">Все статусы</option><option value="active"' + (state.statusFilter === 'active' ? ' selected' : '') + '>Активные</option><option value="temporary"' + (state.statusFilter === 'temporary' ? ' selected' : '') + '>Временные</option><option value="needs-review"' + (state.statusFilter === 'needs-review' ? ' selected' : '') + '>Требуют проверки</option><option value="archived"' + (state.statusFilter === 'archived' ? ' selected' : '') + '>Архивные</option></select><select id="kb-filter-sort"><option value="designation"' + (state.sortBy === 'designation' ? ' selected' : '') + '>Сортировать по обозначению</option><option value="name"' + (state.sortBy === 'name' ? ' selected' : '') + '>Сортировать по наименованию</option></select></div>' +
+      '<div class="kb-table-wrap"><table class="kb-table"><thead><tr><th>Обозначение</th><th>Наименование</th><th>Тип</th><th>Родители</th><th>Статус</th><th></th></tr></thead><tbody>' + items.map(item =>
+        '<tr><td><code>' + esc(item.designation || '—') + '</code></td><td>' + esc(item.name || 'Без наименования') + '</td><td>' + esc({ detail: 'Деталь', assembly: 'Сборочная единица', 'unknown/legacy': 'Не определён' }[item.type] || item.type) + '</td><td>' + esc(item.parents.join(', ') || '—') + '</td><td><span class="kb-status-pill ' + esc(item.status) + '">' + esc({ active: 'Активна', temporary: 'Временная', 'needs-review': 'Проверить', archived: 'Архив' }[item.status] || item.status) + '</span></td><td><button class="kb-button" data-kb-card="' + esc(item.id) + '">Карточка</button></td></tr>'
+      ).join('') + '</tbody></table>' + (!items.length ? '<div class="kb-empty">По этому запросу карточек нет.</div>' : '') + '</div></section>';
+  }
+  function drawIssues() {
+    $('kb-stats').innerHTML = '<b>' + state.issues.filter(issue => !['fixed', 'rejected'].includes(issue.status)).length + '</b> открытых замечаний · <b>' + state.issues.length + '</b> всего';
+    const canRecheck = ['admin', 'editor'].includes(state.role);
+    const recheck = state.issueRecheckPreview;
+    const actionLabels = { create: 'Новое замечание', resolve: 'Больше не обнаружено', reopen: 'Обнаружено снова', refresh: 'Обновлено описание' };
+    const recheckHtml = recheck ? '<section class="kb-recheck-report"><h3>Повторная диагностика</h3><p>Найдено: <b>' + Number(recheck.summary.findings) + '</b> · изменений статусов: <b>' + Number(recheck.summary.changes) + '</b> · новых: ' + Number(recheck.summary.create) + ' · закрываемых: ' + Number(recheck.summary.resolve) + ' · повторно открываемых: ' + Number(recheck.summary.reopen) + '</p><p>Изменения карточек и связей не выполняются. Статусы замечаний применяются отдельно после просмотра отчёта.</p>' + (recheck.truncated ? '<p class="kb-import-warning">Отчёт большой: ниже показана только часть списка; итоговые счётчики полные.</p>' : '') + (recheck.changes.length ? '<ul>' + recheck.changes.map(change => '<li>' + esc(actionLabels[change.action] || change.action) + ': <code>' + esc(change.finding.designation || 'без обозначения') + '</code> · ' + esc(change.finding.description || change.finding.type) + '</li>').join('') + '</ul>' + (recheck.truncated ? '<p class="kb-import-warning">Список статусов обрезан. Применение отключено, чтобы не подтверждать непросмотренные изменения.</p>' : '<button type="button" class="kb-button" data-kb-issue-recheck-apply>Применить статусы замечаний</button>') : '<p class="kb-empty">Статусы замечаний совпадают с текущими результатами проверки.</p>') + '</section>' : '';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Замечания и ошибки</h2><p>Закрытие требует комментария о проверке. Исходные значения при этом не стираются.</p></div><div class="kb-register-head-actions">' + (canRecheck ? '<button class="kb-button secondary" data-kb-issue-recheck>Повторная диагностика</button>' : '') + '<button class="kb-button secondary" data-kb-issue-filter>' + (state.showClosedIssues ? 'Скрыть закрытые' : 'Показать закрытые') + '</button></div></div>' + recheckHtml +
+      (state.issues.length ? '<div class="kb-issue-cards">' + state.issues.map(issue => {
+        const item = state.items.find(row => row.id === issue.itemId) || {};
+        const done = ['fixed', 'rejected'].includes(issue.status);
+        const canEdit = ['admin', 'editor'].includes(state.role);
+        const issueActions = !canEdit ? '' : done
+          ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="new">Вернуть в работу</button>'
+          : '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="fixed">Подтвердить исправление</button><button class="kb-button secondary" data-kb-issue="' + esc(issue.id) + '" data-next-issue="rejected">Отклонить с обоснованием</button>';
+        return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + issueActions + '</div></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">Открытых замечаний нет.</div>') + '</section>';
+  }
+  async function runIssueRecheck() {
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/issues/recheck/preview', { method: 'POST', body: {} });
+      state.issueRecheckPreview = result.preview;
+      drawIssues();
+      setStatus('Повторная диагностика готова. Данные карточек и связей не изменялись.');
+    } catch (error) { setStatus(error.message || 'Не удалось выполнить диагностику', true); }
+  }
+  async function applyIssueRecheck() {
+    const preview = state.issueRecheckPreview;
+    if (!preview || !preview.summary.changes) return;
+    if (!window.confirm('Применить предложенные статусы замечаний? Карточки и связи не меняются.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true } });
+      state.issueRecheckPreview = null;
+      await loadViewData(); drawIssues();
+      setStatus('Статусы обновлены: ' + result.summary.changes + '. Все изменения записаны в журнал.');
+    } catch (error) { setStatus(error.message || 'Не удалось применить результаты диагностики', true); }
+  }
+  function drawCounters() {
+    $('kb-stats').innerHTML = '<b>' + state.counters.length + '</b> типа генератора · только администратор КБ';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Счётчики генератора</h2><p>Позиция — последний использованный номер. Изменение можно только оставить прежним или продвинуть вперёд; каждый rollover настраивается отдельно для типа.</p></div></div>' +
+      (state.counters.length ? '<div class="kb-counter-grid">' + state.counters.map(counter => {
+        if (!counter.configured) return '<article class="kb-counter-card"><h3>' + esc(counter.type) + '</h3><p>Счётчик не настроен. Сначала администратор должен подтвердить импорт книги.</p></article>';
+        const mismatch = counter.controlPresent && (counter.group !== counter.metadata.group || counter.sequence !== counter.metadata.sequence || counter.groupIncrement !== counter.metadata.groupIncrement);
+        return '<article class="kb-counter-card"><h3>' + (counter.type === 'detail' ? 'Детали' : 'Сборочные единицы') + '</h3><p>Следующий номер: <code>' + esc(counter.nextIdentifier || 'недоступен') + '</code></p>' +
+          (mismatch ? '<p class="kb-counter-warning">Control-счётчик YDB отличается от метаданных. Значение control используется для выдачи; сохраните текущую позицию, чтобы синхронизировать метаданные.</p>' : '') +
+          '<div class="kb-counter-form"><label>Последняя группа<input id="kb-counter-group-' + esc(counter.type) + '" type="number" min="0" max="999" step="1" value="' + Number(counter.group) + '"></label><label>Последний номер<input id="kb-counter-sequence-' + esc(counter.type) + '" type="number" min="0" max="999" step="1" value="' + Number(counter.sequence) + '"></label><label>Переход группы (+N)<input id="kb-counter-rollover-' + esc(counter.type) + '" type="number" min="1" max="99" step="1" value="' + Number(counter.groupIncrement) + '"></label></div>' +
+          '<small>Источник: ' + (counter.controlPresent ? 'YDB control item' : 'метаданные импорта') + ' · валидация следующего номера выполняется сервером.</small><button type="button" class="kb-button" data-kb-counter-save="' + esc(counter.type) + '">Проверить и сохранить</button></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">Счётчики не загружены.</div>') + '</section>';
+  }
+  function drawMigration() {
+    const preview = state.migrationPreview;
+    if (!preview) { $('kb-tree').innerHTML = '<div class="kb-empty">Подготавливаю отчёт миграции…</div>'; return; }
+    const canApply = preview.canApply && preview.candidates.length > 0;
+    const verified = ['verified', 'verified-with-text-references'].includes(state.migrationStatus);
+    $('kb-stats').innerHTML = '<b>' + preview.activeLegacyCount + '</b> старых обозначений в активных карточках · статус: <b>' + esc(state.migrationStatus) + '</b>';
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Контролируемая миграция ЛЭУТ → ЦТНД</h2><p class="kb-import-warning">Правило: заменить только начальный префикс `ЛЭУТ.` на `ЦТНД.`, сохранив весь остаток. ID карточек и связи остаются стабильными; исходная запись Excel и формулы не изменяются.</p>' +
+      '<p>Активных старых обозначений: <b>' + Number(preview.activeLegacyCount || 0) + '</b> · кандидатов: <b>' + preview.candidates.length + '</b> · связей в затронутом графе: <b>' + Number(preview.relationCount || 0) + '</b></p>' +
+      (preview.candidates.length ? '<h3>Предлагаемые изменения</h3><ul>' + preview.candidates.map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code> <span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'без конфликта' : 'КОНФЛИКТ — заблокировано') + '</span>' + (row.sourceRow ? '<small> · строка ' + Number(row.sourceRow) + '</small>' : '') + '</li>').join('') + '</ul>' : '<p>Новых активных обозначений ЛЭУТ не найдено.</p>') +
+      (preview.parentReferences.length ? '<h3>Заменяемые значения в нормализованных применяемостях: ' + preview.parentReferences.length + '</h3><ul>' + preview.parentReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ': <code>' + esc(ref.value) + '</code> → <code>' + esc(ref.newValue) + '</code></li>').join('') + '</ul>' : '') +
+      '<h3>Остаточные текстовые упоминания (не меняются автоматически)</h3>' + (preview.textReferences.length ? '<details><summary>Показать значения: ' + preview.textReferences.length + '</summary><ul>' + preview.textReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ' · ' + esc(ref.field) + ': ' + esc(ref.value) + '</li>').join('') + '</ul></details>' : '<p>В проверяемых текстовых полях упоминаний нет.</p>') +
+      (preview.residualTextReferences.length ? '<label class="kb-migration-ack"><input type="checkbox" id="kb-migration-ack"> Я проверил остаточные текстовые значения: они сохраняются без изменения; исходные Excel-записи остаются неизменными.</label>' : '') +
+      '<p class="kb-import-warning">' + (canApply ? 'Применение доступно только администратору и только для показанного hash. После применения потребуется отдельная повторная проверка активных данных.' : 'Применение заблокировано: нет активных кандидатов или найдены конфликты.') + '</p>' +
+      (canApply && !verified ? '<button type="button" class="kb-button" data-kb-migration-apply>Подтвердить миграцию</button>' : '') +
+      (!preview.activeLegacyCount && ['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(state.migrationStatus) && !verified ? '<button type="button" class="kb-button" data-kb-migration-verify>Подтвердить повторную проверку активных данных</button>' : '') +
+      (verified ? '<p class="kb-import-ready">Повторная проверка подтверждена администратором. Статус: ' + esc(state.migrationStatus) + '.</p>' : '') + '</section>';
+  }
+  function drawAudit() {
+    $('kb-stats').innerHTML = '<b>' + state.audit.length + '</b> последних записей журнала';
+    const labels = { 'item-update': 'Изменение карточки', 'usages-update': 'Изменение связей', 'item-archive': 'Архивация карточки', 'item-restore': 'Восстановление карточки', 'issue-status': 'Изменение замечания', import: 'Импорт реестра', 'issue-recheck': 'Повторная диагностика замечаний' };
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Журнал изменений</h2><p>Последние действия редакторов и администраторов КБ.</p></div></div>' +
+      (state.audit.length ? '<div class="kb-audit-list">' + state.audit.map(row => {
+        const oldText = row.oldValue == null ? '' : (typeof row.oldValue === 'string' ? row.oldValue : JSON.stringify(row.oldValue));
+        const newText = row.newValue == null ? '' : (typeof row.newValue === 'string' ? row.newValue : JSON.stringify(row.newValue));
+        return '<article><time>' + esc(new Date(row.at).toLocaleString('ru')) + '</time><div><strong>' + esc(labels[row.action] || row.action) + '</strong><span>' + esc(row.userName || 'Участник') + (row.designation ? ' · ' + esc(row.designation) : '') + '</span>' + ((oldText || newText) ? '<small>Было: ' + esc(oldText || '—') + ' → стало: ' + esc(newText || '—') + '</small>' : '') + (row.details && row.details.issueType ? '<small>Замечание: ' + esc(row.details.issueType) + '</small>' : '') + '</div></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">В журнале пока нет действий.</div>') + '</section>';
+  }
+  async function saveCounter(type) {
+    const current = state.counters.find(row => row.type === type && row.configured);
+    if (!current) return;
+    const group = Number($('kb-counter-group-' + type).value), sequence = Number($('kb-counter-sequence-' + type).value), groupIncrement = Number($('kb-counter-rollover-' + type).value);
+    if (!window.confirm('Сохранить позицию счётчика ' + type + ' и шаг rollover +' + groupIncrement + '? Изменение попадёт в аудит.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/counters', { method: 'POST', body: {
+        type, group, sequence, groupIncrement, confirm: true,
+        expected: { group: current.group, sequence: current.sequence, groupIncrement: current.groupIncrement, controlPresent: current.controlPresent }
+      } });
+      setStatus('Настройки сохранены. Следующий номер: ' + result.nextIdentifier + '.');
+      await switchView('counters');
+    } catch (error) { setStatus(error.message || 'Не удалось сохранить счётчик', true); }
+  }
+  function drawCreateCard() {
+    const parentOptions = state.items.filter(row => row.status !== 'archived' && row.status !== 'temporary' && row.type !== 'detail').map(row => '<option value="' + esc(row.id) + '">' + esc(row.designation + ' — ' + (row.name || 'Без наименования')) + '</option>').join('');
+    $('kb-stats').innerHTML = 'Новый номер выдаётся сервером только при сохранении';
+    $('kb-tree').innerHTML = '<section class="kb-card-editor"><button class="kb-back" data-kb-back>← К реестру</button><h2>Создать карточку</h2><p>Обозначение с префиксом ЦТНД. будет назначено сервером при сохранении. Если закрыть форму, счётчик не изменится.</p><div class="kb-form-grid"><label>Тип<select id="kb-new-type"><option value="detail">Деталь</option><option value="assembly">Сборочная единица</option></select></label><label>Наименование<input id="kb-new-name" maxlength="1000" required></label><label class="wide">Родительские сборки <select id="kb-new-parents" multiple size="8">' + parentOptions + '</select><small>Можно выбрать несколько. Правило обязательности родителя для корневой детали не предполагается автоматически.</small></label><label class="wide">Ссылка на Google Drive<input id="kb-new-drive" type="url" placeholder="https://drive.google.com/file/d/..."></label><label class="wide">Примечание<textarea id="kb-new-notes" maxlength="10000" rows="4"></textarea></label></div><div class="kb-card-actions"><button class="kb-button" data-kb-create-save>Создать и выдать номер</button></div></section>';
+  }
+  async function downloadKbExport(format) {
+    if (!['admin', 'editor'].includes(state.role)) return;
+    try {
+      setStatus('Готовлю экспорт КБ…');
+      const response = await window.SEGA_KB_API('/api/kb/export?format=' + encodeURIComponent(format));
+      const blob = await response.blob();
+      const disposition = response.headers && response.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const filename = match ? match[1] : 'kb-uzntech-export.' + (format === 'csv' ? 'csv' : 'json');
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = filename; link.hidden = true;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      setStatus('Экспорт сохранён: ' + filename + '.');
+    } catch (error) { setStatus(error.message || 'Не удалось экспортировать КБ', true); }
+  }
+  async function createCard() {
+    const body = { type: $('kb-new-type').value, name: $('kb-new-name').value, driveUrl: $('kb-new-drive').value, notes: $('kb-new-notes').value, parentItemIds: [...$('kb-new-parents').selectedOptions].map(option => option.value) };
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/items', { method: 'POST', body });
+      await loadViewData(); state.focusedItem = null; state.view = 'registry';
+      await openCard(result.item.id);
+      setStatus('Создана карточка ' + result.item.designation + '. Номер зафиксирован на сервере.');
+    } catch (error) { setStatus(error.message || 'Не удалось создать карточку', true); }
+  }
+  function drawCard() {
+    const item = state.focusedItem;
+    if (!item) { state.view = 'registry'; draw(); return; }
+    if (item.isNew) { drawCreateCard(); return; }
+    const canManage = state.persisted && ['admin', 'editor'].includes(state.role);
+    const canEdit = canManage && item.status !== 'archived';
+    const parentOptions = state.items.filter(row => row.id !== item.id && !['archived', 'temporary'].includes(row.status) && row.type !== 'detail').map(row => '<option value="' + esc(row.id) + '"' + (item.parentItemIds.includes(row.id) ? ' selected' : '') + '>' + esc(row.designation + ' — ' + (row.name || 'Без наименования')) + '</option>').join('');
+    $('kb-stats').innerHTML = '<b>' + esc(item.designation) + '</b> · источник: строка ' + esc(item.sourceRow || '—');
+    $('kb-tree').innerHTML = '<section class="kb-card-editor"><button class="kb-back" data-kb-back>← К реестру</button><h2>' + esc(item.designation || 'Карточка') + '</h2>' + (!state.persisted ? '<p class="kb-import-warning">Это исходный список до импорта. Сначала администратор должен подтвердить импорт в серверное хранилище.</p>' : '') +
+      '<div class="kb-form-grid"><label>Наименование<input id="kb-card-name" maxlength="1000" value="' + esc(item.name) + '" ' + (canEdit ? '' : 'disabled') + '></label><label>Тип<select id="kb-card-type" ' + (canEdit ? '' : 'disabled') + '><option value="detail"' + (item.type === 'detail' ? ' selected' : '') + '>Деталь</option><option value="assembly"' + (item.type === 'assembly' ? ' selected' : '') + '>Сборочная единица</option><option value="unknown/legacy"' + (item.type === 'unknown/legacy' ? ' selected' : '') + '>Не определён / старый формат</option></select></label>' +
+      '<label class="wide">Родительские сборки <select id="kb-card-parents" multiple size="8" ' + (canEdit ? '' : 'disabled') + '>' + parentOptions + '</select><small>Можно выбрать несколько. `нет` не считается корнем; для временной записи выберите корректную сборку.</small></label>' +
+      '<label class="wide">Ссылка на Google Drive<input id="kb-card-drive" type="url" placeholder="https://drive.google.com/file/d/..." value="' + esc(item.driveUrl) + '" ' + (canEdit ? '' : 'disabled') + '></label><label class="wide">Примечание<textarea id="kb-card-notes" maxlength="10000" rows="5" ' + (canEdit ? '' : 'disabled') + '>' + esc(item.notes) + '</textarea></label></div>' +
+      '<details class="kb-source-record"><summary>Исходные данные Excel (только для сверки)</summary><pre>' + esc(JSON.stringify({ filename: item.filename, filenameFormula: item.filenameFormula, sourceRecord: item.sourceRecord }, null, 2)) + '</pre></details>' +
+      (canManage ? '<div class="kb-card-actions">' + (canEdit ? '<button class="kb-button" data-kb-save-card="' + esc(item.id) + '">Сохранить карточку</button>' : '') + '<button class="kb-button secondary" data-kb-archive="' + esc(item.id) + '" data-next-archive="' + (item.status === 'archived' ? 'restore' : 'archive') + '">' + (item.status === 'archived' ? 'Восстановить из архива' : 'Архивировать') + '</button></div>' : '') + '</section>';
+  }
+  async function loadViewData() {
+    const [registry, issues] = await Promise.all([window.SEGA_KB_API('/api/kb/items?status=all'), window.SEGA_KB_API('/api/kb/issues' + (state.showClosedIssues ? '?status=all' : ''))]);
+    state.items = registry.items || []; state.persisted = !!registry.persisted; state.issues = issues.issues || [];
+  }
+  async function openCard(id) {
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id));
+      const item = result.item;
+      item.parentItemIds = result.parentItemIds || [];
+      state.focusedItem = item; state.view = 'registry';
+      if (!state.items.some(row => row.id === id)) await loadViewData();
+      draw();
+    } catch (error) { setStatus(error.message || 'Карточка недоступна', true); }
+  }
+  async function saveCard(id) {
+    const body = { name: $('kb-card-name').value, type: $('kb-card-type').value, driveUrl: $('kb-card-drive').value, notes: $('kb-card-notes').value };
+    const parentItemIds = [...$('kb-card-parents').selectedOptions].map(option => option.value);
+    try {
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id), { method: 'PATCH', body });
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id) + '/usages', { method: 'PUT', body: { parentItemIds } });
+      await loadViewData();
+      setStatus('Карточка и связи сохранены на сервере.');
+      await openCard(id);
+    } catch (error) { setStatus(error.message || 'Не удалось сохранить карточку', true); }
+  }
+  async function toggleArchive(id, action) {
+    const verb = action === 'restore' ? 'восстановить' : 'архивировать';
+    if (!window.confirm('Подтвердите: ' + verb + ' эту карточку?')) return;
+    try {
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: { confirm: true } });
+      await loadViewData(); await openCard(id); setStatus(action === 'restore' ? 'Карточка восстановлена.' : 'Карточка перемещена в архив.');
+    } catch (error) { setStatus(error.message || 'Действие не выполнено', true); }
+  }
+  async function changeIssue(id, status) {
+    let resolution = '';
+    if (status !== 'new') {
+      resolution = window.prompt('Кратко укажите, что проверено или исправлено:');
+      if (!resolution || !resolution.trim()) return;
     }
-    statsEl.innerHTML = '<b>' + t.stats.records + '</b> записей <span>·</span> <b>' + t.stats.roots + '</b> корневых <span>·</span> <b>' + t.stats.multiParent + '</b> с несколькими родителями' + (t.missingParents.length ? '<div class="kb-warning">Не найдены родительские записи: ' + t.missingParents.length + '</div>' : '');
+    try {
+      await window.SEGA_KB_API('/api/kb/issues/' + encodeURIComponent(id), { method: 'PATCH', body: { status, resolution } });
+      await switchView('issues'); setStatus('Статус замечания сохранён в журнале.');
+    } catch (error) { setStatus(error.message || 'Не удалось изменить замечание', true); }
+  }
+  async function switchView(view) {
+    state.focusedItem = null; state.view = view;
+    try {
+      if (view === 'tree') {
+        const payload = await window.SEGA_KB_API('/api/kb/seed');
+        state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
+        const incomingVersion = payload.dataVersion || 'seed-v1';
+        if (incomingVersion !== state.dataVersion) {
+          state.dataVersion = incomingVersion;
+          const rows = KBStructure.normalizeStructureRows(payload.rows);
+          useRecords(rows);
+          try { saveRecords(rows); } catch (_) {}
+        }
+      } else {
+        if (view === 'counters') { const result = await window.SEGA_KB_API('/api/kb/counters'); state.counters = result.counters || []; }
+        else await loadViewData();
+        if (view === 'audit') { const result = await window.SEGA_KB_API('/api/kb/audit'); state.audit = result.audit || []; }
+      }
+    } catch (error) { setStatus(error.message || 'Не удалось загрузить раздел', true); }
+    draw();
+  }
+  function draw() {
+    drawViewNav();
+    const treeEl = $('kb-tree'), statsEl = $('kb-stats');
+    if (!treeEl) return;
+    if (state.focusedItem) { drawCard(); return; }
+    if (state.view === 'registry') { drawRegistry(); return; }
+    if (state.view === 'issues') { drawIssues(); return; }
+    if (state.view === 'audit') { drawAudit(); return; }
+    if (state.view === 'counters') { drawCounters(); return; }
+    if (state.view === 'migration') { drawMigration(); return; }
+    if (!state.tree) return;
+    const t = state.tree, query = state.query.trim(), matchSets = markMatchesAndAncestors(query);
+    const { hits, reveal } = matchSets;
+    const groups = [['Основные изделия', t.mainRoots], ['Прочие изделия и компоненты', t.otherRoots]];
+    if (query) {
+      const matches = state.records.filter(item => hits.has(item.id));
+      if (!matches.length) treeEl.innerHTML = '<div class="kb-empty">Ничего не найдено по запросу «' + esc(query) + '».</div>';
+      else {
+        const pathSections = groups.map(([title, nodes]) => {
+          const visibleRoots = nodes.filter(node => reveal.has(node.id));
+          if (!visibleRoots.length) return '';
+          return '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + visibleRoots.length + '</span></h2><div class="kb-root-list">' + visibleRoots.map(node => nodeHtml(node, new Set(), reveal, hits)).join('') + '</div></section>';
+        }).join('');
+        const reachable = new Set(), walk = node => { if (reachable.has(node.id)) return; reachable.add(node.id); for (const child of node.children) walk(child); };
+        for (const [, roots] of groups) for (const node of roots) walk(node);
+        const outside = matches.filter(item => !reachable.has(item.id));
+        const outsideHtml = outside.length ? '<section class="kb-section kb-search-unrooted"><h2 class="kb-section-title">Найдено вне корректного дерева <span>' + outside.length + '</span></h2>' + outside.map(item => {
+          const parentText = item.parents.length ? item.parents.join(', ') : 'Корневой элемент';
+          return '<article class="kb-result has-issue"><strong>' + esc(item.designation || 'Без обозначения') + '</strong><span>' + esc(item.name || 'Без наименования') + '</span><small>Родители: ' + esc(parentText) + '</small></article>';
+        }).join('') + '</section>' : '';
+        treeEl.innerHTML = '<div class="kb-section-title kb-search-count">Найдено карточек: ' + matches.length + ' · совпадения подсвечены, пути раскрыты</div>' + pathSections + outsideHtml;
+      }
+    } else {
+      const sections = groups.filter(g => g[1].length).map(([title, nodes]) => '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + nodes.length + '</span></h2><div class="kb-root-list">' + nodes.map(node => nodeHtml(node, new Set(), reveal, hits)).join('') + '</div></section>').join('');
+      const issues = t.errors.length ? '<section class="kb-section kb-errors"><h2 class="kb-section-title">Ошибки структуры КД <span>' + t.errors.length + '</span></h2><div class="kb-issues-list">' + t.errors.map(errorHtml).join('') + '</div><p class="kb-issue-foot">Проблемные записи сохранены; автоматическое исправление и переименование не выполняются.</p></section>' : '';
+      treeEl.innerHTML = sections + issues || '<div class="kb-empty">В структуре пока нет корневых записей.</div>';
+    }
+    statsEl.innerHTML = '<b>' + t.stats.records + '</b> записей <span>·</span> <b>' + t.stats.mainRoots + '</b> основных изделий <span>·</span> <b>' + t.stats.multiParent + '</b> с несколькими родителями' +
+      (t.stats.errors ? '<div class="kb-warning">Проблем структуры: ' + t.stats.errors + (t.stats.legacy ? ' · старых обозначений ЛЭУТ: ' + t.stats.legacy : '') + '</div>' : '<div class="kb-ok">Ошибок структуры не найдено</div>');
   }
   function showWelcome(message) {
-    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">KB</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальные данные. Импортируйте подготовленный data.js или JSON-массив записей. JavaScript-код из файла не исполняется.') + '</p><button class="kb-button" type="button" data-kb-import>Выбрать файл</button></div>';
+    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">КБ</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальную структуру. Импортируйте data.js или JSON. JavaScript-код из файла не исполняется.') + '</p><button class="kb-button" type="button" data-kb-import>Выбрать файл</button></div>';
     $('kb-stats').textContent = 'Нет сохранённых данных';
   }
-  function open() {
+  async function open() {
+    if (typeof window.SEGA_KB_API !== 'function' || !window.SEGA_KB_GET_ROLE || !window.SEGA_KB_GET_ROLE()) return;
+    const currentUser = window.SEGA_KB_GET_UID && window.SEGA_KB_GET_UID();
+    if (currentUser !== state.userId) { state.userId = currentUser; state.dataVersion = null; state.records = []; state.tree = null; state.opened.clear(); state.pendingWorkbook = null; state.pendingPreviewHash = null; state.serverIssues = []; }
     $('kb-workspace').classList.remove('hidden');
     document.body.classList.add('kb-open');
-    if (!state.tree && !loadSaved()) {
-      $('kb-tree').innerHTML = '<div class="kb-empty">Загружаю начальную структуру…</div>';
-      if (typeof window.SEGA_KB_API === 'function') {
-        window.SEGA_KB_API('/api/kb/seed').then(payload => {
-          if (state.tree) return;
-          const rows = KBStructure.normalizeStructureRows(payload && payload.rows);
-          useRecords(rows);
-          try { saveRecords(rows); setStatus('Начальная структура сохранена только в этом браузере.'); }
-          catch (e) { setStatus('Структура загружена для просмотра, но браузер не смог сохранить её: ' + e.message, true); }
-        }).catch(error => {
-          if (!state.tree) showWelcome('Не получилось получить начальную структуру (' + (error.message || 'ошибка сети') + '). Можно повторить позже или импортировать data.js вручную.');
-        });
-      } else showWelcome();
+    updateUsage(window.SEGA_KB_GET_USAGE && window.SEGA_KB_GET_USAGE());
+    $('kb-access-open').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    $('kb-import-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    $('kb-migration-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    state.role = window.SEGA_KB_GET_ROLE();
+    updateExportVisibility(state.role);
+    $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
+    try {
+      const payload = await window.SEGA_KB_API('/api/kb/seed');
+      state.role = payload.role;
+      updateExportVisibility(state.role);
+      state.view = 'tree'; state.focusedItem = null;
+      state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
+      document.querySelector('[data-kb-view="audit"]').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
+      document.querySelector('[data-kb-view="counters"]').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
+      const incomingVersion = payload.dataVersion || 'seed-v1';
+      if (state.dataVersion !== incomingVersion) { state.dataVersion = incomingVersion; state.records = []; state.tree = null; state.opened.clear(); }
+      if (!state.tree && !loadSaved()) {
+        const rows = KBStructure.normalizeStructureRows(payload.rows);
+        useRecords(rows);
+        try { saveRecords(rows); setStatus('Начальная структура сохранена в кэше этого браузера.'); }
+        catch (e) { setStatus('Структура доступна для просмотра, но кэш браузера не сохранён: ' + e.message, true); }
+      } else draw();
+    } catch (error) {
+      if (error.status === 403 || /нет доступа к КБ/i.test(error.message || '')) {
+        clearLocalData(); close();
+        $('btn-kb-open').classList.add('hidden');
+        if (typeof window.SEGA_KB_REFRESH === 'function') window.SEGA_KB_REFRESH().catch(() => {});
+        return;
+      }
+      showWelcome('Не получилось получить структуру (' + (error.message || 'ошибка сети') + '). Можно повторить позже или импортировать data.js вручную.');
     }
     setTimeout(() => $('kb-search').focus(), 40);
   }
-  function close() { $('kb-workspace').classList.add('hidden'); document.body.classList.remove('kb-open'); }
+  function close() { $('kb-workspace').classList.add('hidden'); $('kb-access-dialog').classList.add('hidden'); document.body.classList.remove('kb-open'); }
+  function showImportPreview(preview) {
+    state.pendingPreviewHash = preview.sourceHash || null;
+    const s = preview.summary || {};
+    const typeLabels = { detail: 'Детали', assembly: 'Сборочные единицы', 'unknown/legacy': 'Тип не указан / legacy' };
+    const types = Object.entries(s.types || {}).map(([type, count]) => '<li>' + esc(typeLabels[type] || type) + ': <b>' + Number(count) + '</b></li>').join('');
+    const mappings = (preview.legacyMappings || []).map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code><span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'конфликтов нет' : 'конфликт — миграция заблокирована') + '</span></li>').join('');
+    const next = (preview.counters || []).map(row => '<li>' + esc(row.sourceType) + ': <code>' + esc(row.nextIdentifier || row.error || 'не определён') + '</code></li>').join('');
+    const canApply = !!state.pendingWorkbook && !!state.pendingPreviewHash && !(preview.duplicates || []).length
+      && (preview.legacyMappings || []).every(row => row.status === 'ready')
+      && (preview.counters || []).every(row => !row.error && !row.nextIdentifierConflict);
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Предварительный отчёт импорта</h2><p class="kb-import-warning">Это только проверка: записи не сохранены и обозначения не изменены.</p>' +
+      '<div class="kb-import-columns"><div><h3>Данные STORY</h3><ul><li>Записей: <b>' + Number(s.rows || 0) + '</b></li><li>Обозначений без дублей: <b>' + Number(s.uniqueDesignations || 0) + '</b></li><li>Пустых наименований: <b>' + Number(s.missingNames || 0) + '</b></li><li>Значений «Файл»: <b>' + Number(s.filenameValues || 0) + '</b></li><li>Сохранённых формул: <b>' + Number(s.filenameFormulas || 0) + '</b></li><li>Временных записей: <b>' + Number(s.temporaryRows || 0) + '</b></li><li>Ошибок структуры: <b>' + Number(s.structureErrors || 0) + '</b></li></ul><h3>Типы</h3><ul>' + types + '</ul></div>' +
+      '<div><h3>Кандидаты миграции ЛЭУТ → ЦТНД</h3><ul>' + (mappings || '<li>Старых обозначений не найдено</li>') + '</ul><h3>Следующие номера (проверка)</h3><ul>' + next + '</ul><p>Переход группы при переполнении: +' + Number((preview.rollover || {}).groupIncrement || 0) + ' (настраиваемое правило).</p><p>Ссылки на Google Диск пока не назначались; исходные значения «Файл» сохранены отдельно от будущего URL.</p></div></div>' +
+      ((preview.legacyTextMentions || []).length ? '<details><summary>Упоминания ЛЭУТ в текстовых полях: ' + preview.legacyTextMentions.length + '</summary><ul>' + preview.legacyTextMentions.map(row => '<li>строка ' + Number(row.sourceRow) + ', ' + esc(row.field) + ': ' + esc(row.value) + '</li>').join('') + '</ul></details>' : '') +
+      '<p class="kb-import-warning">' + (canApply ? 'Импорт сохранит исходные обозначения; переименование ЛЭУТ будет отдельным этапом.' : 'Импорт заблокирован: устраните дубли, конфликты или некорректные счётчики.') + '</p><button type="button" class="kb-button" data-kb-import-apply ' + (canApply ? '' : 'disabled') + '>Подтвердить импорт ' + Number(s.rows || 0) + ' строк</button></section>';
+    $('kb-stats').innerHTML = '<b>' + Number(s.rows || 0) + '</b> строк в источнике · <b>' + Number(s.structureErrors || 0) + '</b> замечаний · предварительный просмотр';
+    setStatus('Предварительный отчёт готов. База и локальный кэш не изменены.');
+  }
+  async function runMigrationPreview() {
+    state.view = 'migration'; state.focusedItem = null; state.migrationPreview = null;
+    draw(); setStatus('Проверяю активные обозначения, связи и старые текстовые значения…');
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/preview', { method: 'POST', body: {} });
+      state.migrationPreview = result.preview; state.migrationStatus = result.migrationStatus || 'not-started'; draw();
+      setStatus('Предварительный отчёт готов; изменения не применялись.');
+    } catch (error) { setStatus(error.message || 'Не удалось подготовить отчёт миграции', true); }
+  }
+  async function applyMigration() {
+    const preview = state.migrationPreview;
+    if (!preview || !preview.canApply) return;
+    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
+    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Сначала просмотрите и явно подтвердите сохранение остаточных текстовых значений.', true); return; }
+    if (!window.confirm('Применить prefix-only миграцию ' + preview.candidates.length + ' активных обозначений? Сырые поля Excel останутся без изменений.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
+      state.migrationStatus = result.migrationStatus;
+      setStatus('Применено ' + result.changes.length + ' переименований; автоматическая отметка «завершено» не ставилась.');
+      await runMigrationPreview();
+    } catch (error) { setStatus(error.message || 'Миграция не применена', true); }
+  }
+  async function verifyMigration() {
+    const preview = state.migrationPreview;
+    if (!preview || preview.activeLegacyCount !== 0) return;
+    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
+    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Проверьте и подтвердите остаточные текстовые значения перед фиксацией проверки.', true); return; }
+    if (!window.confirm('Подтвердить повторную проверку активных обозначений и связей?')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
+      state.migrationStatus = result.migrationStatus;
+      setStatus('Повторная проверка записана в журнал. Статус: ' + result.migrationStatus + '.');
+      await runMigrationPreview();
+    } catch (error) { setStatus(error.message || 'Проверка миграции не сохранена', true); }
+  }
   function importFile(file) {
     if (!file) return;
     setStatus('Читаю «' + file.name + '»…');
-    readText(file).then(text => {
+    readText(file).then(async text => {
+      let parsed = null;
+      try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (_) {}
+      if (parsed && Array.isArray(parsed.sheets)) {
+        if (state.role !== 'admin') throw new Error('JSON-книгу может проверять только администратор КБ');
+        state.pendingWorkbook = parsed;
+        state.pendingPreviewHash = null;
+        const result = await window.SEGA_KB_API('/api/kb/import/preview', { method: 'POST', body: { workbook: parsed } });
+        showImportPreview(result.preview);
+        return;
+      }
+      state.pendingWorkbook = null; state.pendingPreviewHash = null; state.serverIssues = [];
       const rows = KBStructure.parseStructureData(text);
       useRecords(rows);
       try { saveRecords(rows); setStatus('Импортировано и сохранено локально в этом браузере: ' + rows.length + ' записей.'); }
       catch (e) { setStatus('Данные загружены для просмотра, но браузер не смог их сохранить: ' + e.message, true); }
     }).catch(error => setStatus(error.message || 'Не удалось импортировать файл', true));
   }
+  async function applyWorkbook() {
+    if (state.role !== 'admin' || !state.pendingWorkbook || !state.pendingPreviewHash) return;
+    if (!window.confirm('Импортировать ' + (state.pendingWorkbook.sheets.find(sheet => sheet.name === 'STORY') || {}).rows.length + ' строк в КБ? Источник сохранится, старые обозначения пока останутся до отдельной миграции.')) return;
+    const button = $('kb-tree').querySelector('[data-kb-import-apply]');
+    if (button) button.disabled = true;
+    setStatus('Сохраняю реестр и связи…');
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/import/apply', { method: 'POST', body: {
+        workbook: state.pendingWorkbook, sourceHash: state.pendingPreviewHash, confirm: true
+      } });
+      state.pendingWorkbook = null; state.pendingPreviewHash = null;
+      const payload = await window.SEGA_KB_API('/api/kb/seed');
+      state.dataVersion = payload.dataVersion || 'seed-v1';
+      state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
+      const rows = KBStructure.normalizeStructureRows(payload.rows);
+      useRecords(rows);
+      try { saveRecords(rows); } catch (_) {}
+      setStatus(result.alreadyApplied ? 'Эта версия книги уже была импортирована.' : 'Реестр сохранён в КБ: ' + rows.length + ' карточек. Старые обозначения ожидают отдельной миграции.');
+    } catch (error) {
+      setStatus(error.message || 'Не удалось сохранить импорт', true);
+      if (button) button.disabled = false;
+    }
+  }
+  async function openAccess() {
+    if (state.role !== 'admin') return;
+    $('kb-access-dialog').classList.remove('hidden');
+    $('kb-access-list').innerHTML = '<div class="kb-empty">Загружаю участников…</div>';
+    $('kb-access-status').textContent = '';
+    try {
+      const data = await window.SEGA_KB_API('/api/kb/access');
+      const selfId = window.SEGA_KB_GET_UID && window.SEGA_KB_GET_UID();
+      $('kb-access-list').innerHTML = (data.users || []).map(user => '<label class="kb-access-row"><span><b>' + esc(user.name) + '</b>' + (user.id === selfId ? '<small>это вы</small>' : '') + '</span><select data-kb-user="' + esc(user.id) + '" data-original="' + esc(user.role) + '">' +
+        '<option value="">Нет доступа</option><option value="reader"' + (user.role === 'reader' ? ' selected' : '') + '>Читатель</option><option value="editor"' + (user.role === 'editor' ? ' selected' : '') + '>Редактор</option><option value="admin"' + (user.role === 'admin' ? ' selected' : '') + '>Администратор КБ</option></select></label>').join('') || '<div class="kb-empty">Нет участников.</div>';
+    } catch (error) { $('kb-access-list').innerHTML = '<div class="kb-error-text">' + esc(error.message) + '</div>'; }
+  }
+  async function saveAccess() {
+    if (state.role !== 'admin') return;
+    const button = $('kb-access-save'); button.disabled = true;
+    $('kb-access-status').textContent = 'Сохраняю…';
+    try {
+      const selects = [...$('kb-access-list').querySelectorAll('[data-kb-user]')];
+      const changed = selects.filter(el => el.value !== el.dataset.original)
+        .sort((a, b) => (a.value === 'admin' ? 0 : 1) - (b.value === 'admin' ? 0 : 1));
+      for (const el of changed) await window.SEGA_KB_API('/api/kb/access', { method: 'POST', body: { userId: el.dataset.kbUser, role: el.value } });
+      $('kb-access-status').textContent = changed.length ? 'Права сохранены.' : 'Изменений нет.';
+      if (typeof window.SEGA_KB_REFRESH === 'function') await window.SEGA_KB_REFRESH();
+      await openAccess();
+    } catch (error) { $('kb-access-status').textContent = error.message || 'Не удалось сохранить права'; }
+    button.disabled = false;
+  }
 
   document.addEventListener('DOMContentLoaded', () => {
     $('btn-kb-open').addEventListener('click', open);
     $('kb-close').addEventListener('click', close);
+    $('kb-access-open').addEventListener('click', openAccess);
+    $('kb-access-close').addEventListener('click', () => $('kb-access-dialog').classList.add('hidden'));
+    $('kb-access-save').addEventListener('click', saveAccess);
     $('kb-import-trigger').addEventListener('click', () => $('kb-file').click());
+    $('kb-migration-trigger').addEventListener('click', runMigrationPreview);
+    $('kb-export-json').addEventListener('click', () => downloadKbExport('json'));
+    $('kb-export-csv').addEventListener('click', () => downloadKbExport('csv'));
+    document.querySelectorAll('[data-kb-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.kbView)));
+    $('kb-tree').addEventListener('change', event => {
+      if (event.target.id === 'kb-filter-type') state.typeFilter = event.target.value;
+      else if (event.target.id === 'kb-filter-status') state.statusFilter = event.target.value;
+      else if (event.target.id === 'kb-filter-sort') state.sortBy = event.target.value;
+      else return;
+      draw();
+    });
     $('kb-tree').addEventListener('click', event => {
-      const button = event.target.closest('[data-kb-toggle], [data-kb-import]');
+      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify], [data-kb-counter-save], [data-kb-issue-recheck], [data-kb-issue-recheck-apply]');
       if (!button) return;
       if (button.hasAttribute('data-kb-import')) { $('kb-file').click(); return; }
+      if (button.hasAttribute('data-kb-import-apply')) { applyWorkbook(); return; }
+      if (button.hasAttribute('data-kb-card')) { openCard(button.dataset.kbCard); return; }
+      if (button.hasAttribute('data-kb-create')) { state.focusedItem = { isNew: true }; draw(); return; }
+      if (button.hasAttribute('data-kb-create-save')) { createCard(); return; }
+      if (button.hasAttribute('data-kb-migration-apply')) { applyMigration(); return; }
+      if (button.hasAttribute('data-kb-migration-verify')) { verifyMigration(); return; }
+      if (button.hasAttribute('data-kb-counter-save')) { saveCounter(button.dataset.kbCounterSave); return; }
+      if (button.hasAttribute('data-kb-issue-recheck')) { runIssueRecheck(); return; }
+      if (button.hasAttribute('data-kb-issue-recheck-apply')) { applyIssueRecheck(); return; }
+      if (button.hasAttribute('data-kb-back')) { state.focusedItem = null; state.view = 'registry'; switchView('registry'); return; }
+      if (button.hasAttribute('data-kb-save-card')) { saveCard(button.dataset.kbSaveCard); return; }
+      if (button.hasAttribute('data-kb-archive')) { toggleArchive(button.dataset.kbArchive, button.dataset.nextArchive); return; }
+      if (button.hasAttribute('data-kb-issue')) { changeIssue(button.dataset.kbIssue, button.dataset.nextIssue); return; }
+      if (button.hasAttribute('data-kb-issue-filter')) { state.showClosedIssues = !state.showClosedIssues; switchView('issues'); return; }
       const id = button.getAttribute('data-kb-toggle');
       if (state.opened.has(id)) state.opened.delete(id); else state.opened.add(id);
       draw();
     });
     $('kb-file').addEventListener('change', event => { importFile(event.target.files && event.target.files[0]); event.target.value = ''; });
-    $('kb-search').addEventListener('input', event => { state.query = event.target.value; draw(); });
+    $('kb-search').addEventListener('input', event => { state.query = event.target.value.trim(); draw(); });
     $('kb-expand-all').addEventListener('click', () => { if (state.tree) { for (const item of state.records) state.opened.add(item.id); draw(); } });
     $('kb-collapse-all').addEventListener('click', () => { state.opened.clear(); draw(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('kb-workspace').classList.contains('hidden')) close(); });
+    window.addEventListener('sega:usage', event => updateUsage(event.detail));
+    window.addEventListener('sega:kb-role', event => {
+      state.role = event.detail || null;
+      updateExportVisibility(state.role);
+      $('btn-kb-open').classList.toggle('hidden', !state.role);
+      $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
+      document.querySelector('[data-kb-view="counters"]').classList.toggle('hidden', state.role !== 'admin');
+      if (!state.role) { clearLocalData(); close(); state.pendingWorkbook = null; state.pendingPreviewHash = null; state.serverIssues = []; }
+    });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') {
+      if (!$('kb-access-dialog').classList.contains('hidden')) $('kb-access-dialog').classList.add('hidden');
+      else if (!$('kb-workspace').classList.contains('hidden')) close();
+    }});
   });
 })();

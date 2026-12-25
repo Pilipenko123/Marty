@@ -25,6 +25,9 @@ const musstream = require('./musstream.js');   // pkg3-101: запасной п�
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
+const { previewWorkbookImport, buildImportBundle } = require('./kb-import'); // KB-UZNTECH: workbook dry-run and normalized import bundle
+const { previewKbMigration, applyKbMigration } = require('./kb-migration');
+const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = require('./kb-diagnostics');
 
 const MB = 1024 * 1024;
 
@@ -35,6 +38,7 @@ const BACKUP_DL_MAX = 3.2 * MB;
 
 function createApi(store, opts = {}) {
   const qwenService = opts.qwen || qwenApi.createQwenService();
+  let kbImportApplying = false;
   const STORAGE_LIMIT = Number(opts.storageLimit || process.env.STORAGE_LIMIT || 250 * MB);
   // pkg3-141: 30 дней вместо 60. Украденная сессия не должна жить два месяца,
   // а человек, который заходит раз в отпуск, всё равно продлевает её входом.
@@ -866,6 +870,31 @@ function createApi(store, opts = {}) {
     db.adminLog.push({ at: Date.now(), by, what });
     if (db.adminLog.length > 500) db.adminLog.splice(0, db.adminLog.length - 500);
   }
+  function kbAuditAdd(by, action, item, oldValue, newValue, details) {
+    const entry = {
+      id: crypto.randomBytes(16).toString('hex'), at: Date.now(), by, action,
+      itemId: item && item.id || null, designation: item && item.designation || '',
+      oldValue: oldValue === undefined ? null : oldValue,
+      newValue: newValue === undefined ? null : newValue, details: details || {}
+    };
+    db.kbAudit = Array.isArray(db.kbAudit) ? db.kbAudit : [];
+    db.kbAudit.push(entry);
+    if (db.kbAudit.length > 5000) db.kbAudit.splice(0, db.kbAudit.length - 5000);
+    return entry;
+  }
+  function kbRevisionBump() {
+    db.kbRevision = Number.isSafeInteger(db.kbRevision) && db.kbRevision >= 0 ? db.kbRevision + 1 : 1;
+  }
+  function nextKbDesignation(counter, increment) {
+    const group = Number(counter && counter.group), sequence = Number(counter && counter.sequence);
+    const step = Number.isInteger(increment) && increment >= 1 && increment <= 99 ? increment : 2;
+    if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return null;
+    const nextGroup = sequence >= 999 ? group + step : group;
+    const nextSequence = sequence >= 999 ? 1 : sequence + 1;
+    if (nextGroup > 999) return null;
+    return { designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
+      counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true } };
+  }
 
   function avatarBytes() {
     return db.users.reduce((a, u) => a + (u.avatarLen || 0), 0);
@@ -1107,6 +1136,7 @@ function createApi(store, opts = {}) {
     const t = u.displayAs ? db.users.find(x => x.id === u.displayAs && !x.displayAs) : null;
     return {
       id: u.id, name: t ? t.name : u.name, isAdmin: !!u.isAdmin,
+      kbRole: (db.kbAccess && db.kbAccess[u.id]) || null,
       invitedBy: u.invitedBy || 'root',   // pkg3-45: для раздела «Приглашенные» и дерева
       avatar: t ? (t.avatarRev || null) : (u.avatarRev || null),   // отпечаток: сама картинка скачивается через /api/avatar/:id
       status: u.status || null,           // короткий статус участника («на связи до шести»)
@@ -2008,6 +2038,11 @@ function createApi(store, opts = {}) {
         createdAt: Date.now(), lastSeen: Date.now(), activeAt: Date.now()
       };
       db.users.push(user);
+      // KB-UZNTECH starts private to the first project administrator; later
+      // access is granted explicitly through the existing admin panel.
+      db.kbAccess = db.kbAccess || {};
+      db.kbAdminId = user.id;
+      db.kbAccess[user.id] = 'admin';
       const token = newSession(user, req);
       save();
       return J(200, { token, user: publicUser(user), saltWrap: user.saltWrap, wrappedKeyByPass: user.wrappedKeyByPass, wrappedPriv: user.wrappedPriv });
@@ -2412,11 +2447,525 @@ function createApi(store, opts = {}) {
     if (!session) return E(401, 'Нужен вход');
     const me = session.user;
 
-    // KB-UZNTECH first slice: initial structure is served only to an authenticated
-    // SEGA-CHAT member. It is source data, not a CAD/document file; no upload,
-    // preview, cache, or user file is written to server storage by this route.
+    const kbRole = (db.kbAccess || {})[me.id] || null;
+    if (pathname === '/api/kb/export' && method === 'GET') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Экспорт КБ доступен администраторам и редакторам');
+      if (!(db.kbItems || []).length) return E(409, 'Сначала импортируйте исходный реестр КБ');
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+      const filename = 'kb-uzntech-' + stamp;
+      const format = query.get('format') || 'json';
+      if (format === 'json') {
+        const copy = value => JSON.parse(JSON.stringify(value == null ? null : value));
+        const payload = {
+          format: 'kb-uzntech-backup', version: 1, exportedAt: new Date().toISOString(), exportedBy: me.id,
+          data: {
+            kbItems: copy(db.kbItems), kbUsages: copy(db.kbUsages || []), kbIssues: copy(db.kbIssues || []),
+            kbAudit: copy(db.kbAudit || []), kbCounters: copy(db.kbCounters || {}),
+            kbLegacyMap: copy(db.kbLegacyMap || []), kbImportState: copy(db.kbImportState || {}),
+            kbRevision: Number(db.kbRevision || 0), kbAccess: copy(db.kbAccess || {})
+          }
+        };
+        const response = FILE(JSON.stringify(payload, null, 2), filename + '.json');
+        response.headers['Cache-Control'] = 'no-store';
+        return response;
+      }
+      if (format === 'csv') {
+        const byId = new Map((db.kbItems || []).map(item => [item.id, item]));
+        const parents = new Map();
+        for (const edge of db.kbUsages || []) {
+          const parent = byId.get(edge.parentItemId);
+          if (!parent) continue;
+          const list = parents.get(edge.childItemId) || [];
+          list.push(parent.designation || parent.id); parents.set(edge.childItemId, list);
+        }
+        const cell = value => {
+          let text = value == null ? '' : String(value);
+          if (/^[\s\uFEFF]*[=+@-]/.test(text)) text = "'" + text;
+          return '"' + text.replace(/"/g, '""') + '"';
+        };
+        const date = value => {
+          if (value == null || value === '') return '';
+          const numeric = Number(value);
+          return Number.isFinite(numeric) && numeric > 0 ? new Date(numeric).toISOString() : String(value);
+        };
+        const columns = [
+          'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус',
+          'Дата создания', 'Дата изменения', 'Родительские сборки (текущие)',
+          'Применяемость исходная', 'Имя файла', 'Формула файла', 'Drive URL',
+          'Примечание', 'Строка источника', 'Исходная запись JSON'
+        ];
+        const rows = (db.kbItems || []).slice().sort((a, b) => String(a.designation || '').localeCompare(String(b.designation || ''), 'ru')).map(item => [
+          item.designation, item.originalDesignation, item.type, item.name, item.status,
+          date(item.createdAt), date(item.updatedAt), (parents.get(item.id) || []).sort().join(', '),
+          item.sourceParent, item.filename, item.filenameFormula, item.driveUrl, item.notes,
+          item.sourceRow, item.sourceRecord == null ? '' : JSON.stringify(item.sourceRecord)
+        ]);
+        const csv = '\uFEFF' + [columns, ...rows].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+        const response = BIN(Buffer.from(csv, 'utf8'), filename + '.csv', 'text/csv; charset=utf-8');
+        response.headers['Cache-Control'] = 'no-store';
+        return response;
+      }
+      return E(400, 'Формат экспорта должен быть json или csv');
+    }
     if (pathname === '/api/kb/seed' && method === 'GET') {
-      return J(200, { rows: kbUzntechSeed });
+      if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
+      const hasImportedRows = !!(db.kbItems && db.kbItems.length);
+      const importedItemById = new Map((db.kbItems || []).map(item => [item.id, item]));
+      const parentsByChild = new Map();
+      for (const usage of db.kbUsages || []) {
+        const parent = importedItemById.get(usage.parentItemId);
+        if (!parent) continue;
+        const list = parentsByChild.get(usage.childItemId) || [];
+        list.push(parent.designation);
+        parentsByChild.set(usage.childItemId, list);
+      }
+      const rows = hasImportedRows ? db.kbItems.filter(item => item.status !== 'archived').map(item => ({
+        id: item.id, designation: item.designation, name: item.name,
+        parent: (parentsByChild.get(item.id) || []).join(', '), type: item.type,
+        createdAt: item.createdAt, filename: item.filename, filenameFormula: item.filenameFormula,
+        driveUrl: item.driveUrl || '', notes: item.notes, status: item.status
+      })) : kbUzntechSeed;
+      const issues = hasImportedRows ? (db.kbIssues || []).map(issue => ({
+        itemId: issue.itemId, designation: issue.designation, type: issue.type,
+        value: issue.value, text: issue.description, status: issue.status, sourceRow: issue.sourceRow
+      })) : [];
+      return J(200, { rows, issues, role: kbRole, dataVersion: (db.kbImportState && db.kbImportState.sourceHash || 'seed-v1') + ':' + (db.kbRevision || 0),
+        migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started',
+        legacyCount: db.kbImportState && db.kbImportState.legacyCount || (db.kbLegacyMap || []).filter(row => row.migrationStatus !== 'migrated').length });
+    }
+    if (pathname === '/api/kb/counters' && method === 'GET') {
+      if (kbRole !== 'admin') return E(403, 'Настройки генератора доступны только администратору КБ');
+      const counters = [];
+      for (const type of ['detail', 'assembly']) {
+        const meta = (db.kbCounters || {})[type];
+        if (!meta) { counters.push({ type, configured: false }); continue; }
+        const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
+        const current = control || meta;
+        const rollover = Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2);
+        const next = nextKbDesignation(current, rollover);
+        counters.push({ type, configured: true, group: current.group, sequence: current.sequence, groupIncrement: rollover,
+          nextIdentifier: next && next.designation, controlPresent: !!control,
+          metadata: { group: meta.group, sequence: meta.sequence, groupIncrement: meta.groupIncrement || db.kbCounters.groupIncrement || 2 } });
+      }
+      return J(200, { counters });
+    }
+    if (pathname === '/api/kb/counters' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Изменять настройки генератора может только администратор КБ');
+      const body = req.body || {}, type = String(body.type || '');
+      if (!['detail', 'assembly'].includes(type)) return E(400, 'Неизвестный тип счётчика');
+      if (body.confirm !== true) return E(400, 'Требуется отдельное подтверждение администратора');
+      const group = Number(body.group), sequence = Number(body.sequence), groupIncrement = Number(body.groupIncrement);
+      if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return E(400, 'Группа и последний номер должны быть целыми от 000 до 999');
+      if (!Number.isInteger(groupIncrement) || groupIncrement < 1 || groupIncrement > 99) return E(400, 'Шаг rollover должен быть целым числом от 1 до 99');
+      const meta = (db.kbCounters || {})[type];
+      if (!meta) return E(409, 'Исходный счётчик не настроен; сначала проверьте импорт книги');
+      const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
+      const current = control || meta;
+      const expected = body.expected || {};
+      if (expected.group !== current.group || expected.sequence !== current.sequence || expected.groupIncrement !== Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2)
+          || !!expected.controlPresent !== !!control) return E(409, 'Счётчик изменился после открытия формы. Обновите его и повторите.');
+      const currentPosition = Number(current.group) * 1000 + Number(current.sequence);
+      const nextPosition = group * 1000 + sequence;
+      if (nextPosition < currentPosition) return E(400, 'Нельзя отматывать счётчик назад; укажите текущее или более позднее значение');
+      const candidate = nextKbDesignation({ group, sequence }, groupIncrement);
+      if (!candidate) return E(400, 'Следующий номер выходит за пределы допустимой группы');
+      if ((db.kbItems || []).some(item => item.designation === candidate.designation)) return E(409, 'Следующее обозначение уже занято: ' + candidate.designation);
+      if (typeof store.setKbNumberState === 'function') {
+        const expectedControl = control ? { present: true, group: control.group, sequence: control.sequence, groupIncrement: control.groupIncrement } : { present: false };
+        const saved = await store.setKbNumberState(type, expectedControl, { group, sequence, groupIncrement });
+        if (!saved) return E(409, 'Счётчик одновременно изменился в другом экземпляре. Обновите настройки.');
+      }
+      const before = { group: current.group, sequence: current.sequence, groupIncrement: current.groupIncrement || meta.groupIncrement || 2 };
+      db.kbCounters[type] = Object.assign({}, meta, { prefix: 'ЦТНД.', group, sequence, groupIncrement, configurable: true, updatedAt: Date.now(), updatedBy: me.id });
+      kbAuditAdd(me.id, 'counter-update', null, before, { group, sequence, groupIncrement }, { type, nextIdentifier: candidate.designation });
+      kbRevisionBump(); save();
+      return J(200, { ok: true, type, current: db.kbCounters[type], nextIdentifier: candidate.designation });
+    }
+    if (pathname === '/api/kb/items' && method === 'GET') {
+      if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
+      const persisted = !!(db.kbItems && db.kbItems.length);
+      const requestedStatus = query.get('status') || '';
+      const includeArchived = requestedStatus === 'all';
+      if (!persisted) {
+        const items = kbUzntechSeed.map(row => ({ id: row.id, designation: row.id, name: row.name, type: 'unknown/legacy', status: 'active', parentItemIds: [], parents: String(row.parent || '').split(',').map(x => x.trim()).filter(Boolean), filename: '', driveUrl: '', notes: '', persisted: false }));
+        return J(200, { items, persisted: false, role: kbRole });
+      }
+      const itemById = new Map(db.kbItems.map(item => [item.id, item]));
+      const parentIds = new Map();
+      for (const usage of db.kbUsages || []) {
+        const list = parentIds.get(usage.childItemId) || [];
+        list.push(usage.parentItemId); parentIds.set(usage.childItemId, list);
+      }
+      const items = db.kbItems.filter(item => requestedStatus === 'archived' ? item.status === 'archived' : includeArchived || item.status !== 'archived').map(item => ({
+        id: item.id, designation: item.designation, name: item.name, type: item.type,
+        status: item.status, createdAt: item.createdAt, updatedAt: item.updatedAt,
+        filename: item.filename || '', driveUrl: item.driveUrl || '', notes: item.notes || '',
+        parentItemIds: parentIds.get(item.id) || [],
+        parents: (parentIds.get(item.id) || []).map(id => itemById.get(id)?.designation).filter(Boolean), persisted: true
+      }));
+      return J(200, { items, persisted: true, role: kbRole });
+    }
+    if (pathname === '/api/kb/items' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Создавать карточки могут только редакторы и администраторы КБ');
+      if (!db.kbItems || !db.kbItems.length) return E(409, 'Сначала администратор должен импортировать исходный реестр и счётчики');
+      const body = req.body || {};
+      const type = String(body.type || ''), name = String(body.name == null ? '' : body.name).trim();
+      if (!['detail', 'assembly'].includes(type)) return E(400, 'Новая карточка должна быть деталью или сборочной единицей');
+      if (!name || name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
+      const notes = String(body.notes == null ? '' : body.notes);
+      if (notes.length > 10000) return E(400, 'Примечание длиннее 10000 символов');
+      const driveUrl = String(body.driveUrl == null ? '' : body.driveUrl).trim();
+      if (driveUrl) {
+        let url;
+        try { url = new URL(driveUrl); } catch (_) { return E(400, 'Укажите корректную ссылку Google Drive'); }
+        if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
+      }
+      if (!Array.isArray(body.parentItemIds) || body.parentItemIds.length > 100) return E(400, 'Передайте массив родительских карточек (максимум 100)');
+      const wanted = body.parentItemIds.map(value => String(value));
+      if (new Set(wanted).size !== wanted.length) return E(400, 'Повторная связь с одним родителем запрещена');
+      const known = new Map(db.kbItems.map(row => [row.id, row])), parents = [];
+      for (const parentId of wanted) {
+        const parent = known.get(parentId);
+        if (!parent || ['archived', 'temporary'].includes(parent.status)) return E(400, 'Родительская карточка не найдена, архивирована или помечена как временная');
+        if (/^ЛЭУТ/i.test(parent.designation)) return E(400, 'Нельзя создавать новую связь на старое обозначение ЛЭУТ');
+        if (parent.type === 'detail') return E(400, 'Родителем может быть только сборочная единица (или запись с неизвестным типом)');
+        parents.push(parent);
+      }
+      const baseCounter = (db.kbCounters || {})[type];
+      if (!baseCounter) return E(409, 'Счётчик для этого типа не настроен; администратор должен повторно проверить импорт');
+      let reservation;
+      try {
+        reservation = typeof store.reserveKbNumber === 'function'
+          ? await store.reserveKbNumber(type, baseCounter, baseCounter.groupIncrement || db.kbCounters.groupIncrement)
+          : nextKbDesignation(baseCounter, baseCounter.groupIncrement || db.kbCounters.groupIncrement);
+      } catch (error) { return E(409, error.message || 'Не удалось получить новый номер'); }
+      if (!reservation) return E(409, 'Счётчик исчерпан или имеет неверный формат; обратитесь к администратору КБ');
+      if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(reservation.designation)) return E(500, 'Счётчик выдал обозначение вне разрешённого формата');
+      if (db.kbItems.some(row => row.designation === reservation.designation)) return E(409, 'Следующее обозначение уже занято. Счётчик не может выдать дубликат.');
+      const now = Date.now(), id = 'kbitem-' + crypto.createHash('sha256').update(reservation.designation).digest('hex').slice(0, 32);
+      const item = { id, designation: reservation.designation, originalDesignation: reservation.designation,
+        type, originalType: null, name, createdAt: now, filename: '', filenameFormula: null,
+        driveUrl, sourceParent: parents.map(parent => parent.designation).join(', '), notes,
+        status: 'active', sourceRow: null, sourceRecord: null, importHash: null,
+        importedAt: null, createdBy: me.id, updatedAt: now, updatedBy: me.id };
+      db.kbItems.push(item);
+      for (const parent of parents) db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: now, createdBy: me.id });
+      const currentCounter = reservation.counter || nextKbDesignation(baseCounter, db.kbCounters.groupIncrement).counter;
+      db.kbCounters[type] = Object.assign({}, baseCounter, currentCounter, { updatedAt: now, updatedBy: me.id });
+      kbAuditAdd(me.id, 'item-create', item, null, { name, type, designation: item.designation, parents: parents.map(parent => parent.designation) });
+      kbRevisionBump(); save();
+      return J(201, { ok: true, item: { id, designation: item.designation, name, type, status: item.status, parentItemIds: parents.map(parent => parent.id) }, counter: db.kbCounters[type] });
+    }
+    if (pathname === '/api/kb/issues' && method === 'GET') {
+      if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
+      const all = query.get('status') === 'all';
+      const issues = (db.kbIssues || []).filter(issue => all || !['fixed', 'rejected'].includes(issue.status));
+      return J(200, { issues });
+    }
+    if (pathname === '/api/kb/issues/recheck/preview' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Повторная диагностика доступна администраторам и редакторам КБ');
+      if (!(db.kbItems || []).length) return E(409, 'Сначала сохраните реестр в серверное хранилище');
+      const preview = previewKbIssueRecheck(db);
+      const limit = 200;
+      return J(200, { preview: {
+        sourceHash: preview.sourceHash, summary: preview.summary,
+        findings: preview.findings.slice(0, limit), changes: preview.changes.slice(0, limit),
+        truncated: preview.changes.length > limit, findingsTruncated: preview.findings.length > limit
+      }, applied: false });
+    }
+    if (pathname === '/api/kb/issues/recheck/apply' && method === 'POST') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Применить результаты диагностики могут администратор или редактор КБ');
+      const body = req.body || {};
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Для сохранения результатов нужен hash отчёта и подтверждение');
+      const preview = previewKbIssueRecheck(db);
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Реестр или замечания изменились после отчёта. Запустите диагностику повторно.');
+      if (preview.changes.length > 200) return E(409, 'Слишком много изменений для одного подтверждения. Обратитесь к администратору для поэтапной проверки.');
+      const previousIssues = new Map((db.kbIssues || []).map(issue => [issue.id, { status: issue.status, resolution: issue.resolution || '' }]));
+      try { applyKbIssueRecheck(db, preview, me.id); }
+      catch (error) { return E(409, error.message || 'Не удалось сохранить результаты диагностики'); }
+      for (const change of preview.changes) {
+        const issue = (db.kbIssues || []).find(row => row.id === change.issueId);
+        const item = issue && (db.kbItems || []).find(row => row.id === issue.itemId);
+        const before = previousIssues.get(change.issueId) || null;
+        const after = issue ? { status: issue.status, resolution: issue.resolution || '' } : null;
+        kbAuditAdd(me.id, 'issue-recheck', item || null, before, after, { issueId: change.issueId, issueType: issue && issue.type || change.finding.type, change: change.action });
+      }
+      if (preview.changes.length) { kbRevisionBump(); save(); }
+      return J(200, { ok: true, summary: preview.summary, applied: preview.changes.length > 0 });
+    }
+    const kbIssueMatch = /^\/api\/kb\/issues\/([^/]+)$/.exec(pathname);
+    if (kbIssueMatch && method === 'PATCH') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Закрывать замечания могут только редакторы и администраторы КБ');
+      let issueId;
+      try { issueId = decodeURIComponent(kbIssueMatch[1]); } catch (_) { return E(400, 'Неверный идентификатор замечания'); }
+      const issue = (db.kbIssues || []).find(row => row.id === issueId);
+      if (!issue) return E(404, 'Замечание не найдено');
+      const body = req.body || {};
+      if (!['fixed', 'rejected', 'new'].includes(body.status)) return E(400, 'Допустимы статусы new, fixed или rejected');
+      const note = String(body.resolution || '').trim();
+      if (note.length > 2000) return E(400, 'Комментарий длиннее 2000 символов');
+      if (body.status !== 'new' && !note) return E(400, 'Для закрытия замечания укажите результат проверки');
+      if (body.status === 'fixed' && issueIsCurrentlyPresent(db, issue)) return E(409, 'Проблема всё ещё обнаруживается. Сначала исправьте данные и запустите повторную диагностику; если это допустимое исключение, отклоните замечание с обоснованием.');
+      const before = { status: issue.status, resolution: issue.resolution || '' };
+      const after = { status: body.status, resolution: body.status === 'new' ? '' : note };
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        issue.status = after.status; issue.resolution = after.resolution;
+        issue.resolvedAt = body.status === 'new' ? null : Date.now();
+        issue.resolvedBy = body.status === 'new' ? null : me.id;
+        const item = (db.kbItems || []).find(row => row.id === issue.itemId) || null;
+        kbAuditAdd(me.id, 'issue-status', item, before, after, { issueId: issue.id, issueType: issue.type });
+        kbRevisionBump(); save();
+      }
+      return J(200, { ok: true, issue });
+    }
+    if (pathname === '/api/kb/audit' && method === 'GET') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Журнал КБ доступен администраторам и редакторам');
+      const audit = (db.kbAudit || []).slice(-500).reverse().map(entry => Object.assign({}, entry, {
+        userName: (db.users.find(user => user.id === entry.by) || {}).name || 'Неизвестный участник'
+      }));
+      return J(200, { audit });
+    }
+    const kbItemMatch = /^\/api\/kb\/items\/([^/]+)(?:\/(usages|archive|restore))?$/.exec(pathname);
+    if (kbItemMatch) {
+      let targetId;
+      try { targetId = decodeURIComponent(kbItemMatch[1]); } catch (_) { return E(400, 'Неверный идентификатор карточки'); }
+      const action = kbItemMatch[2] || '';
+      const persisted = !!(db.kbItems && db.kbItems.length);
+      const item = persisted ? db.kbItems.find(row => row.id === targetId) : null;
+      if (method === 'GET') {
+        if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
+        if (!persisted) {
+          const row = kbUzntechSeed.find(value => value.id === targetId);
+          if (!row) return E(404, 'Карточка не найдена');
+          return J(200, { item: { id: row.id, designation: row.id, name: row.name, parent: row.parent || '', type: 'unknown/legacy', status: 'active', filename: '', driveUrl: '', notes: '' }, parentItemIds: [], persisted: false });
+        }
+        if (!item) return E(404, 'Карточка не найдена');
+        const parentItemIds = (db.kbUsages || []).filter(edge => edge.childItemId === item.id).map(edge => edge.parentItemId);
+        return J(200, { item: {
+          id: item.id, designation: item.designation, name: item.name, type: item.type,
+          status: item.status, createdAt: item.createdAt, updatedAt: item.updatedAt,
+          filename: item.filename || '', filenameFormula: item.filenameFormula || '',
+          driveUrl: item.driveUrl || '', notes: item.notes || '', sourceRow: item.sourceRow || null,
+          sourceRecord: item.sourceRecord || null
+        }, parentItemIds, persisted: true });
+      }
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Изменять реестр могут только редакторы и администраторы КБ');
+      if (!persisted || !item) return E(persisted ? 404 : 409, persisted ? 'Карточка не найдена' : 'Сначала администратор должен импортировать исходный реестр');
+      const body = req.body || {};
+      if (method === 'PATCH' && !action) {
+        if (Object.prototype.hasOwnProperty.call(body, 'designation')) return E(400, 'Изменение обозначений доступно только через контролируемую миграцию');
+        const before = { name: item.name, type: item.type, notes: item.notes || '', driveUrl: item.driveUrl || '' };
+        const after = Object.assign({}, before);
+        if (Object.prototype.hasOwnProperty.call(body, 'name')) {
+          after.name = String(body.name == null ? '' : body.name).trim();
+          if (!after.name || after.name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'type')) {
+          after.type = String(body.type || '');
+          if (!['detail', 'assembly', 'unknown/legacy'].includes(after.type)) return E(400, 'Неизвестный тип КД');
+          if (after.type === 'detail' && (db.kbUsages || []).some(edge => edge.parentItemId === item.id && (db.kbItems.find(child => child.id === edge.childItemId) || {}).status !== 'archived')) return E(409, 'Элемент является родителем действующих карточек; тип «деталь» недопустим');
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'notes')) {
+          after.notes = String(body.notes == null ? '' : body.notes);
+          if (after.notes.length > 10000) return E(400, 'Примечание длиннее 10000 символов');
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'driveUrl')) {
+          after.driveUrl = String(body.driveUrl == null ? '' : body.driveUrl).trim();
+          if (after.driveUrl.length > 2048) return E(400, 'Ссылка длиннее 2048 символов');
+          if (after.driveUrl) {
+            let url;
+            try { url = new URL(after.driveUrl); } catch (_) { return E(400, 'Укажите корректную ссылку Google Drive'); }
+            if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
+          }
+        }
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+          item.name = after.name; item.type = after.type; item.notes = after.notes; item.driveUrl = after.driveUrl;
+          item.updatedAt = Date.now(); item.updatedBy = me.id;
+          kbAuditAdd(me.id, 'item-update', item, before, after);
+          kbRevisionBump(); save();
+        }
+        return J(200, { ok: true, item: after });
+      }
+      if (method === 'PUT' && action === 'usages') {
+        const requested = body.parentItemIds;
+        if (!Array.isArray(requested) || requested.length > 100) return E(400, 'Передайте массив родительских карточек (максимум 100)');
+        const wanted = requested.map(value => String(value));
+        if (new Set(wanted).size !== wanted.length) return E(400, 'Повторная связь с одним родителем запрещена');
+        if (item.status === 'temporary' && !wanted.length) return E(400, 'Для временной записи укажите корректную родительскую сборку');
+        const known = new Map(db.kbItems.map(row => [row.id, row]));
+        const parents = [];
+        for (const parentId of wanted) {
+          const parent = known.get(parentId);
+          if (!parent || parent.status === 'archived' || parent.status === 'temporary') return E(400, 'Родительская карточка не найдена, архивирована или помечена как временная');
+          if (parent.id === item.id) return E(400, 'Карточка не может быть собственным родителем');
+          if (/^ЛЭУТ/i.test(parent.designation)) return E(400, 'Нельзя создавать новую связь на старое обозначение ЛЭУТ');
+          if (parent.type === 'detail') return E(400, 'Родителем может быть только сборочная единица (или запись с неизвестным типом)');
+          parents.push(parent);
+        }
+        for (const parent of parents) {
+          const stack = [parent.id], visited = new Set();
+          while (stack.length) {
+            const current = stack.pop();
+            if (current === item.id) return E(409, 'Связь создаст цикл в структуре КД');
+            if (visited.has(current)) continue;
+            visited.add(current);
+            for (const edge of db.kbUsages || []) if (edge.childItemId === current) stack.push(edge.parentItemId);
+          }
+        }
+        const before = (db.kbUsages || []).filter(edge => edge.childItemId === item.id).map(edge => known.get(edge.parentItemId)?.designation).filter(Boolean).sort();
+        const after = parents.map(parent => parent.designation).sort();
+        db.kbUsages = (db.kbUsages || []).filter(edge => edge.childItemId !== item.id);
+        for (const parent of parents) {
+          db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: Date.now(), createdBy: me.id });
+        }
+        item.sourceParent = after.join(', ');
+        if (item.status === 'temporary' || item.status === 'needs-review') item.status = 'active';
+        item.updatedAt = Date.now(); item.updatedBy = me.id;
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+          kbAuditAdd(me.id, 'usages-update', item, before, after);
+          kbRevisionBump(); save();
+        }
+        return J(200, { ok: true, parentItemIds: wanted });
+      }
+      if (method === 'POST' && (action === 'archive' || action === 'restore')) {
+        if (body.confirm !== true) return E(400, 'Требуется явное подтверждение действия');
+        if (action === 'archive') {
+          const hasLiveChildren = (db.kbUsages || []).some(edge => edge.parentItemId === item.id && (db.kbItems.find(child => child.id === edge.childItemId) || {}).status !== 'archived');
+          if (hasLiveChildren) return E(409, 'Сначала переназначьте или архивируйте дочерние карточки');
+          if (item.status !== 'archived') {
+            item.status = 'archived'; item.archivedAt = Date.now(); item.archivedBy = me.id;
+            kbAuditAdd(me.id, 'item-archive', item, 'active', 'archived'); kbRevisionBump(); save();
+          }
+        } else {
+          const hasArchivedParent = (db.kbUsages || []).some(edge => edge.childItemId === item.id && (db.kbItems.find(parent => parent.id === edge.parentItemId) || {}).status === 'archived');
+          if (hasArchivedParent) return E(409, 'Сначала восстановите архивированную родительскую сборку');
+          if (item.status === 'archived') {
+            item.status = 'active'; item.archivedAt = null; item.archivedBy = null;
+            kbAuditAdd(me.id, 'item-restore', item, 'archived', 'active'); kbRevisionBump(); save();
+          }
+        }
+        return J(200, { ok: true, status: item.status });
+      }
+      return E(405, 'Метод недоступен для карточки КД');
+    }
+    if (pathname === '/api/kb/migration/preview' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Предварительная миграция доступна только администратору КБ');
+      const preview = previewKbMigration(db);
+      return J(200, { preview, migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started', applied: false });
+    }
+    if (pathname === '/api/kb/migration/apply' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Миграцию может применить только администратор КБ');
+      const body = req.body || {};
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Требуется hash предварительного отчёта и явное подтверждение администратора');
+      const preview = previewKbMigration(db);
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после preview. Запустите проверку повторно.');
+      if (!preview.candidates.length) return E(409, 'Нет активных старых обозначений для миграции');
+      if (preview.collisions.length) return E(409, 'Миграция заблокирована: есть конфликты целевых обозначений');
+      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'В отчёте есть старые текстовые упоминания. Проверьте их и подтвердите, что они остаются без изменений.');
+      try {
+        const changes = applyKbMigration(db, preview, me.id);
+        for (const change of changes) {
+          const item = db.kbItems.find(row => row.id === change.itemId);
+          kbAuditAdd(me.id, 'migration-rename', item, change.oldIdentifier, change.newIdentifier, { rule: 'prefix-only ЛЭУТ. → ЦТНД.', sourceRow: item && item.sourceRow });
+        }
+        kbRevisionBump(); save();
+        return J(200, { ok: true, changes, migrationStatus: db.kbImportState.migrationStatus, rawSourcePreserved: true });
+      } catch (error) { return E(409, error.message || 'Миграция не применена'); }
+    }
+    if (pathname === '/api/kb/migration/verify' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Проверить миграцию может только администратор КБ');
+      const body = req.body || {}, preview = previewKbMigration(db);
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Для проверки нужен актуальный hash отчёта и подтверждение администратора');
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после отчёта. Запустите проверку повторно.');
+      if (!['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(db.kbImportState && db.kbImportState.migrationStatus)) return E(409, 'Сначала администратор должен применить контролируемую миграцию');
+      if (preview.activeLegacyCount) return E(409, 'В активных карточках ещё остались старые обозначения; миграция не считается проверенной');
+      if (preview.collisions.length) return E(409, 'Проверка выявила конфликт обозначений');
+      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'Проверьте остаточные текстовые упоминания и отдельно подтвердите их сохранение');
+      const previous = db.kbImportState && db.kbImportState.migrationStatus || 'not-started';
+      db.kbImportState = Object.assign({}, db.kbImportState || {}, {
+        migrationStatus: preview.residualTextReferences.length ? 'verified-with-text-references' : 'verified',
+        migrationVerifiedAt: Date.now(), migrationVerifiedBy: me.id,
+        migrationTextReferenceCount: preview.residualTextReferences.length, legacyCount: preview.activeLegacyCount
+      });
+      kbAuditAdd(me.id, 'migration-verify', null, previous, db.kbImportState.migrationStatus, { activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
+      kbRevisionBump(); save();
+      return J(200, { ok: true, migrationStatus: db.kbImportState.migrationStatus, activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
+    }
+    if (pathname === '/api/kb/import/preview' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Предварительный импорт доступен только администратору КБ');
+      try {
+        const workbook = (req.body || {}).workbook;
+        if (!workbook) return E(400, 'Передайте JSON-книгу в поле workbook');
+        const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
+        delete preview.rows; // do not echo the whole source file back through the serverless response
+        return J(200, { preview, applied: false });
+      } catch (error) {
+        return E(400, error.message || 'Не удалось проверить JSON-книгу');
+      }
+    }
+    if (pathname === '/api/kb/import/apply' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Импорт в КБ доступен только администратору КБ');
+      try {
+        const body = req.body || {}, workbook = body.workbook;
+        if (!workbook || !body.confirm || !body.sourceHash) return E(400, 'Для импорта нужны JSON-книга и отдельное подтверждение администратора');
+        const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
+        if (String(body.sourceHash) !== preview.sourceHash) return E(409, 'Книга изменилась после предварительной проверки. Запустите проверку ещё раз.');
+        if (db.kbImportState && db.kbImportState.status === 'applied' && db.kbImportState.sourceHash === preview.sourceHash) {
+          return J(200, { ok: true, alreadyApplied: true, importState: db.kbImportState });
+        }
+        const bundle = buildImportBundle(preview, me.id);
+        const expectedItemIds = new Set(bundle.items.map(item => item.id));
+        const existingItems = db.kbItems || [];
+        if (existingItems.some(item => item.importHash !== preview.sourceHash || !expectedItemIds.has(item.id))) {
+          return E(409, 'В КБ уже есть записи из другой операции импорта. Данные не изменены.');
+        }
+        if (store.name === 'ydb') {
+          if (typeof store.reserveKbImport !== 'function' || !await store.reserveKbImport(preview.sourceHash)) {
+            return E(409, 'Импорт уже выполняется в другом экземпляре сервера. Повторите после завершения проверки.');
+          }
+        } else {
+          if (kbImportApplying) return E(409, 'Импорт уже выполняется. Повторите после его завершения.');
+          kbImportApplying = true;
+        }
+        const mergeById = (existing, incoming) => {
+          const result = new Map((existing || []).map(row => [row.id, row]));
+          for (const row of incoming || []) if (!result.has(row.id)) result.set(row.id, row);
+          return [...result.values()];
+        };
+        try {
+          db.kbItems = mergeById(existingItems, bundle.items);
+          db.kbUsages = mergeById(db.kbUsages, bundle.usages);
+          db.kbIssues = mergeById(db.kbIssues, bundle.issues);
+          db.kbAudit = mergeById(db.kbAudit, bundle.audit).slice(-5000);
+          db.kbLegacyMap = mergeById(db.kbLegacyMap, bundle.mappings);
+          db.kbCounters = Object.assign({}, db.kbCounters || {}, bundle.counters, { groupIncrement: preview.rollover.groupIncrement });
+          db.kbImportState = bundle.importState;
+          kbRevisionBump(); save();
+          return J(200, { ok: true, alreadyApplied: false, importState: db.kbImportState, summary: preview.summary });
+        } finally {
+          if (store.name !== 'ydb') kbImportApplying = false;
+        }
+      } catch (error) {
+        return E(400, error.message || 'Не удалось применить импорт');
+      }
+    }
+    if (pathname === '/api/kb/access' && (method === 'GET' || method === 'POST')) {
+      if (kbRole !== 'admin') return E(403, 'Управлять доступом к КБ может только администратор КБ');
+      if (method === 'GET') {
+        return J(200, { users: db.users.filter(u => !u.displayAs).map(u => ({ id: u.id, name: u.name, role: (db.kbAccess || {})[u.id] || '' })) });
+      }
+      const body = req.body || {}, targetId = String(body.userId || ''), role = String(body.role || '');
+      const target = db.users.find(u => u.id === targetId && !u.displayAs);
+      if (!target) return E(404, 'Участник не найден');
+      if (!['', 'reader', 'editor', 'admin'].includes(role)) return E(400, 'Неизвестная роль КБ');
+      const access = db.kbAccess || (db.kbAccess = {});
+      const nextAdmins = Object.entries(access).filter(([id, value]) => id !== targetId && value === 'admin').length + (role === 'admin' ? 1 : 0);
+      if (nextAdmins < 1) return E(400, 'В КБ должен остаться хотя бы один администратор');
+      if (role) access[targetId] = role; else delete access[targetId];
+      if (db.kbAdminId === targetId && role !== 'admin') db.kbAdminId = Object.entries(access).find(([, value]) => value === 'admin')?.[0] || null;
+      adminLogAdd(me.id, (role ? 'назначил роль КБ «' + role + '» участнику «' + target.name + '»' : 'отозвал доступ к КБ у участника «' + target.name + '»'));
+      save();
+      return J(200, { ok: true, user: { id: target.id, name: target.name, role: access[targetId] || '' } });
     }
 
     // --- pkg3-45: персональные приглашения (список, создание, отзыв) --------
@@ -5041,6 +5590,10 @@ function createApi(store, opts = {}) {
         if (!u) return E(404, 'Участник не найден');
         if (method === 'DELETE') {
           if (u.id === me.id) return E(400, 'Нельзя удалить самого себя');
+          if (db.kbAccess && db.kbAccess[id] === 'admin'
+            && Object.values(db.kbAccess).filter(role => role === 'admin').length <= 1) {
+            return E(400, 'Нельзя удалить последнего администратора КБ — сначала назначьте другого');
+          }
           // pkg3-59: стираем ВСЁ, что принадлежало участнику: связи «Приглашенные»,
           // запросы-согласия и его живые ссылки-приглашения (дерево помнит его
           // как родителя приглашённых — имя в дереве заменяется на «?»)
@@ -5048,6 +5601,8 @@ function createApi(store, opts = {}) {
           db.bondReqs = db.bondReqs.filter(r => r.from !== id && r.to !== id);
           db.invites = db.invites.filter(i => i.ownerId !== id);
           adminLogAdd(me.id, 'удалил участника «' + u.name + '» навсегда');
+          if (db.kbAccess) delete db.kbAccess[id];
+          if (db.kbAdminId === id) db.kbAdminId = Object.entries(db.kbAccess || {}).find(([, role]) => role === 'admin')?.[0] || null;
           db.users = db.users.filter(x => x.id !== id);
           store.dropUser(id);
           await store.loadSessions();
