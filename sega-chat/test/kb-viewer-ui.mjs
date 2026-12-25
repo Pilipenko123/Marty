@@ -9,6 +9,7 @@ const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
 const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
 const { window } = dom;
 const requests = [];
+const exportDownloads = [];
 let role = 'admin';
 let migrationStatus = 'not-started';
 let migrationApplied = false;
@@ -22,8 +23,15 @@ window.SEGA_KB_GET_ROLE = () => role;
 window.SEGA_KB_GET_UID = () => 'ui-test-admin';
 window.SEGA_KB_GET_USAGE = () => ({ percent: 5, bytes: 5120, limit: 100000 });
 window.confirm = () => true;
+window.URL.createObjectURL = () => 'blob:kb-export-test';
+window.URL.revokeObjectURL = () => {};
+window.HTMLAnchorElement.prototype.click = function () { exportDownloads.push(this.download); };
 window.SEGA_KB_API = async (route, options = {}) => {
   requests.push({ route, options });
+  if (route.startsWith('/api/kb/export?format=')) {
+    const format = route.endsWith('csv') ? 'csv' : 'json';
+    return { blob: async () => new window.Blob(['test export']), headers: { get: name => name.toLowerCase() === 'content-disposition' ? `attachment; filename="kb-uzntech-ui.${format}"` : null } };
+  }
   if (route === '/api/kb/seed') return { role, dataVersion: 'ui-test-v1', rows: [{ designation: 'ЦТНД.672661.001', name: 'Тестовое изделие', parent: '' }], issues: [] };
   if (route === '/api/kb/counters' && !options.method) return { counters: currentCounters };
   if (route === '/api/kb/counters' && options.method === 'POST') return { nextIdentifier: 'ЦТНД.001.052' };
@@ -52,6 +60,13 @@ try {
   window.document.getElementById('btn-kb-open').click();
   await pause(); await pause();
   assert.equal(window.document.getElementById('kb-workspace').classList.contains('hidden'), false, 'authorized user can open the KB workspace');
+  const jsonExportButton = window.document.getElementById('kb-export-json');
+  const csvExportButton = window.document.getElementById('kb-export-csv');
+  assert.equal(jsonExportButton.classList.contains('hidden'), false, 'admin sees the versioned JSON backup action');
+  assert.equal(csvExportButton.classList.contains('hidden'), false, 'admin sees the CSV registry export action');
+  jsonExportButton.click(); await pause(); await pause();
+  csvExportButton.click(); await pause(); await pause();
+  assert.deepEqual(exportDownloads, ['kb-uzntech-ui.json', 'kb-uzntech-ui.csv'], 'UI downloads both export formats from the authenticated API');
   const countersTab = window.document.querySelector('[data-kb-view="counters"]');
   assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
   countersTab.click();
@@ -107,7 +122,9 @@ try {
   role = 'reader';
   window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
   assert.equal(countersTab.classList.contains('hidden'), true, 'counter settings tab is hidden after role downgrade');
-  console.log('kb-viewer-ui: counter settings, migration and diagnostic rechecks, explicit confirmations, and reader gating passed');
+  assert.equal(jsonExportButton.classList.contains('hidden'), true, 'reader does not see the full backup action');
+  assert.equal(csvExportButton.classList.contains('hidden'), true, 'reader does not see the CSV export action');
+  console.log('kb-viewer-ui: export, counter settings, migration and diagnostic rechecks, confirmations, and role gating passed');
 } finally {
   dom.window.close();
 }

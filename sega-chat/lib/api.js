@@ -2448,6 +2448,65 @@ function createApi(store, opts = {}) {
     const me = session.user;
 
     const kbRole = (db.kbAccess || {})[me.id] || null;
+    if (pathname === '/api/kb/export' && method === 'GET') {
+      if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Экспорт КБ доступен администраторам и редакторам');
+      if (!(db.kbItems || []).length) return E(409, 'Сначала импортируйте исходный реестр КБ');
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+      const filename = 'kb-uzntech-' + stamp;
+      const format = query.get('format') || 'json';
+      if (format === 'json') {
+        const copy = value => JSON.parse(JSON.stringify(value == null ? null : value));
+        const payload = {
+          format: 'kb-uzntech-backup', version: 1, exportedAt: new Date().toISOString(), exportedBy: me.id,
+          data: {
+            kbItems: copy(db.kbItems), kbUsages: copy(db.kbUsages || []), kbIssues: copy(db.kbIssues || []),
+            kbAudit: copy(db.kbAudit || []), kbCounters: copy(db.kbCounters || {}),
+            kbLegacyMap: copy(db.kbLegacyMap || []), kbImportState: copy(db.kbImportState || {}),
+            kbRevision: Number(db.kbRevision || 0), kbAccess: copy(db.kbAccess || {})
+          }
+        };
+        const response = FILE(JSON.stringify(payload, null, 2), filename + '.json');
+        response.headers['Cache-Control'] = 'no-store';
+        return response;
+      }
+      if (format === 'csv') {
+        const byId = new Map((db.kbItems || []).map(item => [item.id, item]));
+        const parents = new Map();
+        for (const edge of db.kbUsages || []) {
+          const parent = byId.get(edge.parentItemId);
+          if (!parent) continue;
+          const list = parents.get(edge.childItemId) || [];
+          list.push(parent.designation || parent.id); parents.set(edge.childItemId, list);
+        }
+        const cell = value => {
+          let text = value == null ? '' : String(value);
+          if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+          return '"' + text.replace(/"/g, '""') + '"';
+        };
+        const date = value => {
+          if (value == null || value === '') return '';
+          const numeric = Number(value);
+          return Number.isFinite(numeric) && numeric > 0 ? new Date(numeric).toISOString() : String(value);
+        };
+        const columns = [
+          'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус',
+          'Дата создания', 'Дата изменения', 'Родительские сборки (текущие)',
+          'Применяемость исходная', 'Имя файла', 'Формула файла', 'Drive URL',
+          'Примечание', 'Строка источника', 'Исходная запись JSON'
+        ];
+        const rows = (db.kbItems || []).slice().sort((a, b) => String(a.designation || '').localeCompare(String(b.designation || ''), 'ru')).map(item => [
+          item.designation, item.originalDesignation, item.type, item.name, item.status,
+          date(item.createdAt), date(item.updatedAt), (parents.get(item.id) || []).sort().join(', '),
+          item.sourceParent, item.filename, item.filenameFormula, item.driveUrl, item.notes,
+          item.sourceRow, item.sourceRecord == null ? '' : JSON.stringify(item.sourceRecord)
+        ]);
+        const csv = '\uFEFF' + [columns, ...rows].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+        const response = BIN(Buffer.from(csv, 'utf8'), filename + '.csv', 'text/csv; charset=utf-8');
+        response.headers['Cache-Control'] = 'no-store';
+        return response;
+      }
+      return E(400, 'Формат экспорта должен быть json или csv');
+    }
     if (pathname === '/api/kb/seed' && method === 'GET') {
       if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
       const hasImportedRows = !!(db.kbItems && db.kbItems.length);

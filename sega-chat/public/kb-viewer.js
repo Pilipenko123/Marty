@@ -40,6 +40,10 @@
     $('kb-mem-fill').classList.toggle('hot', pct >= 80);
     $('kb-mem-detail').textContent = formatBytes(usage.bytes) + ' из ' + formatBytes(usage.limit);
   }
+  function updateExportVisibility(role) {
+    const allowed = ['admin', 'editor'].includes(role);
+    ['kb-export-json', 'kb-export-csv'].forEach(id => $(id).classList.toggle('hidden', !allowed));
+  }
   function saveRecords(records) {
     try { localStorage.setItem(storageKey(), JSON.stringify(records)); }
     catch (_) { throw new Error('Недостаточно места в хранилище браузера — импорт не сохранён'); }
@@ -224,6 +228,23 @@
     $('kb-stats').innerHTML = 'Новый номер выдаётся сервером только при сохранении';
     $('kb-tree').innerHTML = '<section class="kb-card-editor"><button class="kb-back" data-kb-back>← К реестру</button><h2>Создать карточку</h2><p>Обозначение с префиксом ЦТНД. будет назначено сервером при сохранении. Если закрыть форму, счётчик не изменится.</p><div class="kb-form-grid"><label>Тип<select id="kb-new-type"><option value="detail">Деталь</option><option value="assembly">Сборочная единица</option></select></label><label>Наименование<input id="kb-new-name" maxlength="1000" required></label><label class="wide">Родительские сборки <select id="kb-new-parents" multiple size="8">' + parentOptions + '</select><small>Можно выбрать несколько. Правило обязательности родителя для корневой детали не предполагается автоматически.</small></label><label class="wide">Ссылка на Google Drive<input id="kb-new-drive" type="url" placeholder="https://drive.google.com/file/d/..."></label><label class="wide">Примечание<textarea id="kb-new-notes" maxlength="10000" rows="4"></textarea></label></div><div class="kb-card-actions"><button class="kb-button" data-kb-create-save>Создать и выдать номер</button></div></section>';
   }
+  async function downloadKbExport(format) {
+    if (!['admin', 'editor'].includes(state.role)) return;
+    try {
+      setStatus('Готовлю экспорт КБ…');
+      const response = await window.SEGA_KB_API('/api/kb/export?format=' + encodeURIComponent(format));
+      const blob = await response.blob();
+      const disposition = response.headers && response.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const filename = match ? match[1] : 'kb-uzntech-export.' + (format === 'csv' ? 'csv' : 'json');
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = filename; link.hidden = true;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      setStatus('Экспорт сохранён: ' + filename + '.');
+    } catch (error) { setStatus(error.message || 'Не удалось экспортировать КБ', true); }
+  }
   async function createCard() {
     const body = { type: $('kb-new-type').value, name: $('kb-new-name').value, driveUrl: $('kb-new-drive').value, notes: $('kb-new-notes').value, parentItemIds: [...$('kb-new-parents').selectedOptions].map(option => option.value) };
     try {
@@ -368,10 +389,12 @@
     $('kb-import-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     $('kb-migration-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     state.role = window.SEGA_KB_GET_ROLE();
+    updateExportVisibility(state.role);
     $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
     try {
       const payload = await window.SEGA_KB_API('/api/kb/seed');
       state.role = payload.role;
+      updateExportVisibility(state.role);
       state.view = 'tree'; state.focusedItem = null;
       state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
       document.querySelector('[data-kb-view="audit"]').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
@@ -532,6 +555,8 @@
     $('kb-access-save').addEventListener('click', saveAccess);
     $('kb-import-trigger').addEventListener('click', () => $('kb-file').click());
     $('kb-migration-trigger').addEventListener('click', runMigrationPreview);
+    $('kb-export-json').addEventListener('click', () => downloadKbExport('json'));
+    $('kb-export-csv').addEventListener('click', () => downloadKbExport('csv'));
     document.querySelectorAll('[data-kb-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.kbView)));
     $('kb-tree').addEventListener('change', event => {
       if (event.target.id === 'kb-filter-type') state.typeFilter = event.target.value;
@@ -569,6 +594,7 @@
     window.addEventListener('sega:usage', event => updateUsage(event.detail));
     window.addEventListener('sega:kb-role', event => {
       state.role = event.detail || null;
+      updateExportVisibility(state.role);
       $('btn-kb-open').classList.toggle('hidden', !state.role);
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
