@@ -32,7 +32,7 @@ const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-162';
+const BUILD = 'pkg3-163';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 
@@ -2609,7 +2609,37 @@ function createApi(store, opts = {}) {
       if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Создавать карточки могут только редакторы и администраторы КБ');
       if (!db.kbItems || !db.kbItems.length) return E(409, 'Сначала администратор должен импортировать исходный реестр и счётчики');
       const body = req.body || {};
-      const type = String(body.type || ''), name = String(body.name == null ? '' : body.name).trim();
+      const name = String(body.name == null ? '' : body.name).trim();
+      if (body.kind === 'main') {
+        const designation = String(body.designation == null ? '' : body.designation).trim();
+        if (!/^ЦТНД\.672661\.\d{3}$/.test(designation)) return E(400, 'Обозначение основного изделия должно соответствовать формату ЦТНД.672661.###');
+        if ((db.kbItems || []).some(row => row.designation === designation)) return E(409, 'Это обозначение уже используется в реестре КБ');
+        if (!name || name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
+        const notes = String(body.notes == null ? '' : body.notes);
+        if (notes.length > 10000) return E(400, 'Примечание длиннее 10000 символов');
+        const driveUrl = String(body.driveUrl == null ? '' : body.driveUrl).trim();
+        if (driveUrl) {
+          let url;
+          try { url = new URL(driveUrl); } catch (_) { return E(400, 'Укажите корректную ссылку Google Drive'); }
+          if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
+        }
+        if (body.parentItemIds !== undefined && (!Array.isArray(body.parentItemIds) || body.parentItemIds.length !== 0)) return E(400, 'Основное изделие должно быть корневой записью без родителей');
+        if (typeof store.claimKbDesignation === 'function') {
+          try {
+            if (!(await store.claimKbDesignation(designation))) return E(409, 'Это обозначение уже занято или запрашивается параллельно. Обновите реестр и повторите.');
+          } catch (error) { return E(409, error.message || 'Не удалось атомарно проверить уникальность обозначения'); }
+        }
+        const now = Date.now(), id = 'kbitem-' + crypto.createHash('sha256').update(designation).digest('hex').slice(0, 32);
+        const item = { id, designation, originalDesignation: designation, type: 'assembly', originalType: null,
+          name, createdAt: now, filename: '', filenameFormula: null, driveUrl, sourceParent: '', notes,
+          status: 'active', sourceRow: null, sourceRecord: null, importHash: null, importedAt: null,
+          createdBy: me.id, updatedAt: now, updatedBy: me.id };
+        db.kbItems.push(item);
+        kbAuditAdd(me.id, 'item-create-main', item, null, { name, type: item.type, designation, parents: [] });
+        kbRevisionBump(); save();
+        return J(201, { ok: true, item: { id, designation, name, type: item.type, status: item.status, parentItemIds: [] } });
+      }
+      const type = String(body.type || '');
       if (!['detail', 'assembly'].includes(type)) return E(400, 'Новая карточка должна быть деталью или сборочной единицей');
       if (!name || name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
       const notes = String(body.notes == null ? '' : body.notes);

@@ -21,6 +21,7 @@ const requests = [];
 const exportDownloads = [];
 let role = 'admin';
 let migrationStatus = 'not-started';
+let uiMainItem = null;
 let migrationApplied = false;
 let migrationVerified = false;
 const currentCounters = [
@@ -58,6 +59,13 @@ window.SEGA_KB_API = async (route, options = {}) => {
   } };
   if (route === '/api/kb/issues/recheck/apply' && options.method === 'POST') return { applied: true, summary: { changes: 1 } };
   if (route === '/api/kb/issues' || route.startsWith('/api/kb/issues?')) return { issues: [{ id: 'issue-a', itemId: 'item-a', type: 'missing-parent', status: 'new', designation: 'ЦТНД.001.005', description: 'Не найдена родительская сборка' }] };
+  if (route === '/api/kb/items' && options.method === 'POST') {
+    const body = options.body;
+    uiMainItem = { id: 'ui-main-item', designation: body.designation, name: body.name, type: body.type, status: 'active', driveUrl: body.driveUrl, notes: body.notes, parentItemIds: [], parents: [] };
+    return { item: { id: uiMainItem.id, designation: uiMainItem.designation, name: uiMainItem.name, type: uiMainItem.type, status: uiMainItem.status, parentItemIds: [] } };
+  }
+  if (route === '/api/kb/items/ui-main-item') return { item: uiMainItem, parentItemIds: [] };
+  if (route === '/api/kb/items?status=all') return { persisted: true, items: uiMainItem ? [uiMainItem] : [], role, issues: [] };
   if (route.startsWith('/api/kb/items')) return { persisted: true, items: [], role, issues: [] };
   throw new Error('Unexpected UI API request: ' + route + ' ' + (options.method || 'GET'));
 };
@@ -76,6 +84,26 @@ try {
   jsonExportButton.click(); await pause(); await pause();
   csvExportButton.click(); await pause(); await pause();
   assert.deepEqual(exportDownloads, ['kb-uzntech-ui.json', 'kb-uzntech-ui.csv'], 'UI downloads both export formats from the authenticated API');
+  window.document.querySelector('[data-kb-view="registry"]').click();
+  await pause(); await pause();
+  assert.ok(window.document.querySelector('[data-kb-create-main]'), 'authorized editors have a distinct create-main-product action');
+  window.document.querySelector('[data-kb-create-main]').click();
+  assert.ok(window.document.getElementById('kb-new-designation'), 'main-product form asks for a manually entered designation');
+  assert.equal(window.document.getElementById('kb-new-parents'), null, 'main-product form has no parent selector');
+  assert.match(window.document.querySelector('.kb-card-editor').textContent, /корневой записью без родительских сборок/);
+  window.document.getElementById('kb-new-designation').value = 'ЦТНД.672661.777';
+  window.document.getElementById('kb-new-name').value = 'UI тест основного изделия';
+  window.document.getElementById('kb-new-drive').value = 'https://drive.google.com/file/d/ui-main';
+  window.document.getElementById('kb-new-notes').value = 'создано вручную';
+  window.document.querySelector('[data-kb-create-save]').click();
+  await pause(); await pause(); await pause();
+  const mainCreateRequest = requests.find(row => row.route === '/api/kb/items' && row.options.method === 'POST' && row.options.body.kind === 'main');
+  assert.ok(mainCreateRequest, 'main-product form uses the dedicated manual-identifier API mode');
+  assert.deepEqual(JSON.parse(JSON.stringify(mainCreateRequest.options.body)), {
+    kind: 'main', designation: 'ЦТНД.672661.777', type: 'assembly', name: 'UI тест основного изделия',
+    driveUrl: 'https://drive.google.com/file/d/ui-main', notes: 'создано вручную', parentItemIds: []
+  }, 'UI submits current card fields and an explicit empty parent list');
+  assert.match(window.document.getElementById('kb-status').textContent, /Создана карточка ЦТНД\.672661\.777/);
   const countersTab = window.document.querySelector('[data-kb-view="counters"]');
   assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
   countersTab.click();
