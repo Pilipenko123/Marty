@@ -36,6 +36,7 @@ try {
   assert.ok(shellHtml.includes('href="kb-rbac.css"') && shellHtml.includes('id="kb-mem-pct"'), 'KB shell loads its role styles and visible server-storage meter');
   assert.ok(shellHtml.includes('>КБ</span>') && shellHtml.includes('id="kb-access-dialog"'), 'KB is named КБ and contains the role manager');
   assert.ok(shellHtml.includes('data-kb-view="registry"') && shellHtml.includes('data-kb-view="issues"') && shellHtml.includes('data-kb-view="audit"'), 'KB shell exposes the register, issues, and audit workspaces');
+  assert.ok(shellHtml.includes('id="kb-migration-trigger"'), 'KB shell exposes the admin-only controlled migration workflow');
   assert.ok(shellHtml.includes('Данные КБ загружаются и сохраняются на сервере SEGA-CHAT'), 'sidebar accurately describes server persistence instead of claiming local-only storage');
   const proof = hex(32);
   const credentials = { name: 'KB test admin', saltAuth: hex(16), authKey: hex(32), saltWrap: hex(16), wrappedKeyByPass: 'w:' + hex(32), codeProofSalt: hex(16), codeProof: proof, codeSalt: hex(16), wrappedKeyByCode: 'k:' + hex(32) };
@@ -134,6 +135,27 @@ try {
   assert.ok(!(await call('/api/kb/items', {}, adminToken)).data.items.some(row => row.id === leaf.id), 'archived cards are excluded from the active register');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(leaf.id) + '/restore', { method: 'POST', body: { confirm: true } }, adminToken)).status, 200, 'a leaf card can be restored');
 
+  const migrationPreview = await call('/api/kb/migration/preview', { method: 'POST', body: {} }, adminToken);
+  assert.equal(migrationPreview.status, 200);
+  assert.equal(migrationPreview.data.preview.candidates.length, 3, 'migration preview checks every active prefix-only candidate');
+  assert.equal(migrationPreview.data.preview.collisions.length, 0);
+  const migrationSample = migrationPreview.data.preview.candidates[0];
+  assert.equal((await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: migrationPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true } }, adminToken)).status, 409, 'migration cannot be marked verified before it is applied');
+  assert.equal((await call('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: 'stale', confirm: true, acknowledgeTextReferences: true } }, adminToken)).status, 409, 'stale migration preview cannot be applied');
+  assert.equal((await call('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: migrationPreview.data.preview.sourceHash, confirm: true } }, adminToken)).status, 400, 'text references must be explicitly acknowledged before migration');
+  const migrationApplied = await call('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: migrationPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true } }, adminToken);
+  assert.equal(migrationApplied.status, 200);
+  assert.equal(migrationApplied.data.migrationStatus, 'applied-needs-verification', 'applying is not considered completion');
+  const migratedCard = await call('/api/kb/items/' + encodeURIComponent(migrationSample.itemId), {}, adminToken);
+  assert.equal(migratedCard.data.item.designation, migrationSample.newIdentifier);
+  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migrationSample.oldIdentifier, 'immutable raw workbook designation survives migration');
+  const afterMigrationPreview = await call('/api/kb/migration/preview', { method: 'POST', body: {} }, adminToken);
+  assert.equal(afterMigrationPreview.data.preview.activeLegacyCount, 0, 'post-migration scan sees no active legacy designations');
+  assert.equal((await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: afterMigrationPreview.data.preview.sourceHash, confirm: true } }, adminToken)).status, 400, 'residual text requires explicit acknowledgment at final verification');
+  const migrationVerified = await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: afterMigrationPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true } }, adminToken);
+  assert.equal(migrationVerified.status, 200);
+  assert.equal(migrationVerified.data.migrationStatus, 'verified-with-text-references', 'final status records that old text was reviewed and left intact');
+
   const opened = await call('/api/admin/emergency-reg', { method: 'POST', body: { open: true } }, adminToken);
   assert.equal(opened.status, 200, 'existing emergency registration flow opens for test member');
   const member = await call('/api/register', { method: 'POST', body: {
@@ -148,6 +170,7 @@ try {
   assert.equal(readerSeed.data.role, 'reader');
   assert.equal((await call('/api/kb/items', {}, member.data.token)).status, 200, 'readers can browse the persisted registry');
   assert.equal((await call('/api/kb/audit', {}, member.data.token)).status, 403, 'readers cannot access the change log');
+  assert.equal((await call('/api/kb/migration/preview', { method: 'POST', body: {} }, member.data.token)).status, 403, 'readers cannot preview or apply migrations');
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'new' } }, member.data.token)).status, 403, 'readers cannot change issue state');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: 'reader edit' } }, member.data.token)).status, 403, 'readers cannot change cards');
   assert.equal((await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, member.data.token)).status, 403, 'reader cannot run the administrator-only import preview');

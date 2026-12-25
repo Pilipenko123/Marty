@@ -26,6 +26,7 @@ const emoji = require('./emoji.js');         // pkg3-108: смайлы отда�
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
 const { previewWorkbookImport, buildImportBundle } = require('./kb-import'); // KB-UZNTECH: workbook dry-run and normalized import bundle
+const { previewKbMigration, applyKbMigration } = require('./kb-migration');
 
 const MB = 1024 * 1024;
 
@@ -2719,6 +2720,49 @@ function createApi(store, opts = {}) {
         return J(200, { ok: true, status: item.status });
       }
       return E(405, 'Метод недоступен для карточки КД');
+    }
+    if (pathname === '/api/kb/migration/preview' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Предварительная миграция доступна только администратору КБ');
+      const preview = previewKbMigration(db);
+      return J(200, { preview, migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started', applied: false });
+    }
+    if (pathname === '/api/kb/migration/apply' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Миграцию может применить только администратор КБ');
+      const body = req.body || {};
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Требуется hash предварительного отчёта и явное подтверждение администратора');
+      const preview = previewKbMigration(db);
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после preview. Запустите проверку повторно.');
+      if (!preview.candidates.length) return E(409, 'Нет активных старых обозначений для миграции');
+      if (preview.collisions.length) return E(409, 'Миграция заблокирована: есть конфликты целевых обозначений');
+      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'В отчёте есть старые текстовые упоминания. Проверьте их и подтвердите, что они остаются без изменений.');
+      try {
+        const changes = applyKbMigration(db, preview, me.id);
+        for (const change of changes) {
+          const item = db.kbItems.find(row => row.id === change.itemId);
+          kbAuditAdd(me.id, 'migration-rename', item, change.oldIdentifier, change.newIdentifier, { rule: 'prefix-only ЛЭУТ. → ЦТНД.', sourceRow: item && item.sourceRow });
+        }
+        kbRevisionBump(); save();
+        return J(200, { ok: true, changes, migrationStatus: db.kbImportState.migrationStatus, rawSourcePreserved: true });
+      } catch (error) { return E(409, error.message || 'Миграция не применена'); }
+    }
+    if (pathname === '/api/kb/migration/verify' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Проверить миграцию может только администратор КБ');
+      const body = req.body || {}, preview = previewKbMigration(db);
+      if (body.confirm !== true || !body.sourceHash) return E(400, 'Для проверки нужен актуальный hash отчёта и подтверждение администратора');
+      if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после отчёта. Запустите проверку повторно.');
+      if (!['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(db.kbImportState && db.kbImportState.migrationStatus)) return E(409, 'Сначала администратор должен применить контролируемую миграцию');
+      if (preview.activeLegacyCount) return E(409, 'В активных карточках ещё остались старые обозначения; миграция не считается проверенной');
+      if (preview.collisions.length) return E(409, 'Проверка выявила конфликт обозначений');
+      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'Проверьте остаточные текстовые упоминания и отдельно подтвердите их сохранение');
+      const previous = db.kbImportState && db.kbImportState.migrationStatus || 'not-started';
+      db.kbImportState = Object.assign({}, db.kbImportState || {}, {
+        migrationStatus: preview.residualTextReferences.length ? 'verified-with-text-references' : 'verified',
+        migrationVerifiedAt: Date.now(), migrationVerifiedBy: me.id,
+        migrationTextReferenceCount: preview.residualTextReferences.length, legacyCount: preview.activeLegacyCount
+      });
+      kbAuditAdd(me.id, 'migration-verify', null, previous, db.kbImportState.migrationStatus, { activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
+      kbRevisionBump(); save();
+      return J(200, { ok: true, migrationStatus: db.kbImportState.migrationStatus, activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
     }
     if (pathname === '/api/kb/import/preview' && method === 'POST') {
       if (kbRole !== 'admin') return E(403, 'Предварительный импорт доступен только администратору КБ');

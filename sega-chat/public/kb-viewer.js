@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started' };
   const storageKey = () => KEY + ':' + (state.userId || 'unknown') + ':' + (state.dataVersion || 'seed-v1');
 
   function esc(value) {
@@ -140,6 +140,23 @@
         return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + (canEdit ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="' + (done ? 'new' : 'fixed') + '">' + (done ? 'Вернуть в работу' : 'Закрыть с комментарием') + '</button>' : '') + '</div></article>';
       }).join('') + '</div>' : '<div class="kb-empty">Открытых замечаний нет.</div>') + '</section>';
   }
+  function drawMigration() {
+    const preview = state.migrationPreview;
+    if (!preview) { $('kb-tree').innerHTML = '<div class="kb-empty">Подготавливаю отчёт миграции…</div>'; return; }
+    const canApply = preview.canApply && preview.candidates.length > 0;
+    const verified = ['verified', 'verified-with-text-references'].includes(state.migrationStatus);
+    $('kb-stats').innerHTML = '<b>' + preview.activeLegacyCount + '</b> старых обозначений в активных карточках · статус: <b>' + esc(state.migrationStatus) + '</b>';
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Контролируемая миграция ЛЭУТ → ЦТНД</h2><p class="kb-import-warning">Правило: заменить только начальный префикс `ЛЭУТ.` на `ЦТНД.`, сохранив весь остаток. ID карточек и связи остаются стабильными; исходная запись Excel и формулы не изменяются.</p>' +
+      '<p>Активных старых обозначений: <b>' + Number(preview.activeLegacyCount || 0) + '</b> · кандидатов: <b>' + preview.candidates.length + '</b> · связей в затронутом графе: <b>' + Number(preview.relationCount || 0) + '</b></p>' +
+      (preview.candidates.length ? '<h3>Предлагаемые изменения</h3><ul>' + preview.candidates.map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code> <span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'без конфликта' : 'КОНФЛИКТ — заблокировано') + '</span>' + (row.sourceRow ? '<small> · строка ' + Number(row.sourceRow) + '</small>' : '') + '</li>').join('') + '</ul>' : '<p>Новых активных обозначений ЛЭУТ не найдено.</p>') +
+      (preview.parentReferences.length ? '<h3>Заменяемые значения в нормализованных применяемостях: ' + preview.parentReferences.length + '</h3><ul>' + preview.parentReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ': <code>' + esc(ref.value) + '</code> → <code>' + esc(ref.newValue) + '</code></li>').join('') + '</ul>' : '') +
+      '<h3>Остаточные текстовые упоминания (не меняются автоматически)</h3>' + (preview.textReferences.length ? '<details><summary>Показать значения: ' + preview.textReferences.length + '</summary><ul>' + preview.textReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ' · ' + esc(ref.field) + ': ' + esc(ref.value) + '</li>').join('') + '</ul></details>' : '<p>В проверяемых текстовых полях упоминаний нет.</p>') +
+      (preview.residualTextReferences.length ? '<label class="kb-migration-ack"><input type="checkbox" id="kb-migration-ack"> Я проверил остаточные текстовые значения: они сохраняются без изменения; исходные Excel-записи остаются неизменными.</label>' : '') +
+      '<p class="kb-import-warning">' + (canApply ? 'Применение доступно только администратору и только для показанного hash. После применения потребуется отдельная повторная проверка активных данных.' : 'Применение заблокировано: нет активных кандидатов или найдены конфликты.') + '</p>' +
+      (canApply && !verified ? '<button type="button" class="kb-button" data-kb-migration-apply>Подтвердить миграцию</button>' : '') +
+      (!preview.activeLegacyCount && ['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(state.migrationStatus) && !verified ? '<button type="button" class="kb-button" data-kb-migration-verify>Подтвердить повторную проверку активных данных</button>' : '') +
+      (verified ? '<p class="kb-import-ready">Повторная проверка подтверждена администратором. Статус: ' + esc(state.migrationStatus) + '.</p>' : '') + '</section>';
+  }
   function drawAudit() {
     $('kb-stats').innerHTML = '<b>' + state.audit.length + '</b> последних записей журнала';
     const labels = { 'item-update': 'Изменение карточки', 'usages-update': 'Изменение связей', 'item-archive': 'Архивация карточки', 'item-restore': 'Восстановление карточки', 'issue-status': 'Изменение замечания', import: 'Импорт реестра' };
@@ -251,6 +268,7 @@
     if (state.view === 'registry') { drawRegistry(); return; }
     if (state.view === 'issues') { drawIssues(); return; }
     if (state.view === 'audit') { drawAudit(); return; }
+    if (state.view === 'migration') { drawMigration(); return; }
     if (!state.tree) return;
     const t = state.tree, query = state.query.trim(), matchSets = markMatchesAndAncestors(query);
     const { hits, reveal } = matchSets;
@@ -294,6 +312,7 @@
     updateUsage(window.SEGA_KB_GET_USAGE && window.SEGA_KB_GET_USAGE());
     $('kb-access-open').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     $('kb-import-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    $('kb-migration-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     state.role = window.SEGA_KB_GET_ROLE();
     $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
     try {
@@ -304,6 +323,7 @@
       document.querySelector('[data-kb-view="audit"]').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
       const incomingVersion = payload.dataVersion || 'seed-v1';
       if (state.dataVersion !== incomingVersion) { state.dataVersion = incomingVersion; state.records = []; state.tree = null; state.opened.clear(); }
       if (!state.tree && !loadSaved()) {
@@ -341,6 +361,41 @@
       '<p class="kb-import-warning">' + (canApply ? 'Импорт сохранит исходные обозначения; переименование ЛЭУТ будет отдельным этапом.' : 'Импорт заблокирован: устраните дубли, конфликты или некорректные счётчики.') + '</p><button type="button" class="kb-button" data-kb-import-apply ' + (canApply ? '' : 'disabled') + '>Подтвердить импорт ' + Number(s.rows || 0) + ' строк</button></section>';
     $('kb-stats').innerHTML = '<b>' + Number(s.rows || 0) + '</b> строк в источнике · <b>' + Number(s.structureErrors || 0) + '</b> замечаний · предварительный просмотр';
     setStatus('Предварительный отчёт готов. База и локальный кэш не изменены.');
+  }
+  async function runMigrationPreview() {
+    state.view = 'migration'; state.focusedItem = null; state.migrationPreview = null;
+    draw(); setStatus('Проверяю активные обозначения, связи и старые текстовые значения…');
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/preview', { method: 'POST', body: {} });
+      state.migrationPreview = result.preview; state.migrationStatus = result.migrationStatus || 'not-started'; draw();
+      setStatus('Предварительный отчёт готов; изменения не применялись.');
+    } catch (error) { setStatus(error.message || 'Не удалось подготовить отчёт миграции', true); }
+  }
+  async function applyMigration() {
+    const preview = state.migrationPreview;
+    if (!preview || !preview.canApply) return;
+    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
+    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Сначала просмотрите и явно подтвердите сохранение остаточных текстовых значений.', true); return; }
+    if (!window.confirm('Применить prefix-only миграцию ' + preview.candidates.length + ' активных обозначений? Сырые поля Excel останутся без изменений.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
+      state.migrationStatus = result.migrationStatus;
+      setStatus('Применено ' + result.changes.length + ' переименований; автоматическая отметка «завершено» не ставилась.');
+      await runMigrationPreview();
+    } catch (error) { setStatus(error.message || 'Миграция не применена', true); }
+  }
+  async function verifyMigration() {
+    const preview = state.migrationPreview;
+    if (!preview || preview.activeLegacyCount !== 0) return;
+    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
+    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Проверьте и подтвердите остаточные текстовые значения перед фиксацией проверки.', true); return; }
+    if (!window.confirm('Подтвердить повторную проверку активных обозначений и связей?')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
+      state.migrationStatus = result.migrationStatus;
+      setStatus('Повторная проверка записана в журнал. Статус: ' + result.migrationStatus + '.');
+      await runMigrationPreview();
+    } catch (error) { setStatus(error.message || 'Проверка миграции не сохранена', true); }
   }
   function importFile(file) {
     if (!file) return;
@@ -421,6 +476,7 @@
     $('kb-access-close').addEventListener('click', () => $('kb-access-dialog').classList.add('hidden'));
     $('kb-access-save').addEventListener('click', saveAccess);
     $('kb-import-trigger').addEventListener('click', () => $('kb-file').click());
+    $('kb-migration-trigger').addEventListener('click', runMigrationPreview);
     document.querySelectorAll('[data-kb-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.kbView)));
     $('kb-tree').addEventListener('change', event => {
       if (event.target.id === 'kb-filter-type') state.typeFilter = event.target.value;
@@ -430,13 +486,15 @@
       draw();
     });
     $('kb-tree').addEventListener('click', event => {
-      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save]');
+      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify]');
       if (!button) return;
       if (button.hasAttribute('data-kb-import')) { $('kb-file').click(); return; }
       if (button.hasAttribute('data-kb-import-apply')) { applyWorkbook(); return; }
       if (button.hasAttribute('data-kb-card')) { openCard(button.dataset.kbCard); return; }
       if (button.hasAttribute('data-kb-create')) { state.focusedItem = { isNew: true }; draw(); return; }
       if (button.hasAttribute('data-kb-create-save')) { createCard(); return; }
+      if (button.hasAttribute('data-kb-migration-apply')) { applyMigration(); return; }
+      if (button.hasAttribute('data-kb-migration-verify')) { verifyMigration(); return; }
       if (button.hasAttribute('data-kb-back')) { state.focusedItem = null; state.view = 'registry'; switchView('registry'); return; }
       if (button.hasAttribute('data-kb-save-card')) { saveCard(button.dataset.kbSaveCard); return; }
       if (button.hasAttribute('data-kb-archive')) { toggleArchive(button.dataset.kbArchive, button.dataset.nextArchive); return; }
@@ -456,6 +514,7 @@
       $('btn-kb-open').classList.toggle('hidden', !state.role);
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
       if (!state.role) { clearLocalData(); close(); state.pendingWorkbook = null; state.pendingPreviewHash = null; state.serverIssues = []; }
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') {
