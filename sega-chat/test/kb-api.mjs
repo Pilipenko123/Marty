@@ -105,10 +105,20 @@ try {
   assert.equal((await call('/api/kb/counters', { method: 'POST', body: { type: 'detail', group: 1, sequence: 40, groupIncrement: 2, expected: { group: 1, sequence: 41, groupIncrement: 2, controlPresent: false }, confirm: true } }, adminToken)).status, 409, 'stale or backward counter edits are rejected');
   const generatedAgain = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверка настройки счётчика', parentItemIds: [rootAssembly.id] } }, adminToken);
   assert.equal(generatedAgain.data.item.designation, 'ЦТНД.001.051', 'generation uses the saved admin counter state');
+  const counterAfterGeneration = (await call('/api/kb/counters', {}, adminToken)).data.counters.find(row => row.type === 'detail');
+  const rolloverConfig = await call('/api/kb/counters', { method: 'POST', body: {
+    type: 'detail', group: 2, sequence: 999, groupIncrement: 7, confirm: true,
+    expected: { group: counterAfterGeneration.group, sequence: counterAfterGeneration.sequence, groupIncrement: counterAfterGeneration.groupIncrement, controlPresent: counterAfterGeneration.controlPresent }
+  } }, adminToken);
+  assert.equal(rolloverConfig.status, 200);
+  assert.equal(rolloverConfig.data.nextIdentifier, 'ЦТНД.009.001', 'admin-configured rollover step determines the next group');
+  const rolledOver = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверка перехода группы', parentItemIds: [rootAssembly.id] } }, adminToken);
+  assert.equal(rolledOver.status, 201);
+  assert.equal(rolledOver.data.item.designation, 'ЦТНД.009.001', 'API generator applies the configured group rollover when allocating the next number');
 
   const registry = await call('/api/kb/items', {}, adminToken);
   assert.equal(registry.status, 200);
-  assert.equal(registry.data.items.length, 143, 'registry endpoint serves imported and generated cards');
+  assert.equal(registry.data.items.length, 144, 'registry endpoint serves imported and generated cards, including a rollover allocation');
   const detail = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.023');
   const card = await call('/api/kb/items/' + encodeURIComponent(detail.id), {}, adminToken);
   assert.equal(card.status, 200);

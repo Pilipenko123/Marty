@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { startMock } from './mock-ydb.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+const workbook = require('../docs/kb-source/Generator_app.json');
+const hex = n => crypto.randomBytes(n).toString('hex');
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const mock = await startMock();
+const table = 'kb_migration_' + hex(6);
+const env = {
+  ...process.env, STORE: 'ydb', YDB_ENDPOINT: mock.endpoint, YDB_TABLE: table,
+  YDB_ACCESS_KEY_ID: mock.accessKeyId, YDB_SECRET_ACCESS_KEY: mock.secretAccessKey,
+  HOST: '127.0.0.1', HTTPS: '', PRESENCE_EVERY: '0'
+};
+const children = new Set();
+async function freePort() {
+  const net = await import('node:net');
+  return new Promise(resolve => {
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+function startServer(port) {
+  const child = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...env, PORT: String(port) }, stdio: 'ignore' });
+  children.add(child);
+  return child;
+}
+async function stopServer(child) {
+  if (!child || child.exitCode !== null) return;
+  await new Promise(resolve => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 5000);
+    child.once('exit', () => { clearTimeout(timer); resolve(); });
+    child.kill('SIGTERM');
+  });
+  children.delete(child);
+}
+async function ready(base) {
+  for (let i = 0; i < 120; i++) {
+    try { if ((await fetch(base + '/api/state')).ok) return; } catch (_) {}
+    await wait(100);
+  }
+  throw new Error('YDB-backed API server did not become ready');
+}
+async function call(base, route, options = {}, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const response = await fetch(base + route, {
+    ...options, headers,
+    body: options.body ? JSON.stringify(options.body) : undefined
+  });
+  return { status: response.status, data: await response.json() };
+}
+
+let server;
+try {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  server = startServer(port);
+  await ready(base);
+  const creds = {
+    name: 'YDB migration test admin', saltAuth: hex(16), authKey: hex(32),
+    saltWrap: hex(16), wrappedKeyByPass: 'w:' + hex(32),
+    codeProofSalt: hex(16), codeProof: hex(32), codeSalt: hex(16), wrappedKeyByCode: 'k:' + hex(32)
+  };
+  const setup = await call(base, '/api/setup', { method: 'POST', body: creds });
+  assert.equal(setup.status, 200, 'first admin session initializes the isolated mock YDB');
+  let token = setup.data.token;
+
+  const importPreview = await call(base, '/api/kb/import/preview', { method: 'POST', body: { workbook } }, token);
+  assert.equal(importPreview.status, 200);
+  const importApply = await call(base, '/api/kb/import/apply', { method: 'POST', body: {
+    workbook, sourceHash: importPreview.data.preview.sourceHash, confirm: true
+  } }, token);
+  assert.equal(importApply.status, 200, 'fixture import applies to the isolated YDB store');
+
+  const preview = await call(base, '/api/kb/migration/preview', { method: 'POST', body: {} }, token);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.preview.candidates.length, 3);
+  assert.equal(preview.data.preview.collisions.length, 0);
+  const applied = await call(base, '/api/kb/migration/apply', { method: 'POST', body: {
+    sourceHash: preview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true
+  } }, token);
+  assert.equal(applied.status, 200);
+  assert.equal(applied.data.migrationStatus, 'applied-needs-verification', 'apply stays explicitly unverified');
+  const migratedCandidate = preview.data.preview.candidates[0];
+
+  await stopServer(server);
+  server = null;
+  const coldPort = await freePort();
+  const coldBase = `http://127.0.0.1:${coldPort}`;
+  server = startServer(coldPort);
+  await ready(coldBase);
+  const login = await call(coldBase, '/api/login', { method: 'POST', body: { name: creds.name, authKey: creds.authKey } });
+  assert.equal(login.status, 200, 'administrator can authenticate after YDB-backed server cold start');
+  token = login.data.token;
+
+  const postRestartPreview = await call(coldBase, '/api/kb/migration/preview', { method: 'POST', body: {} }, token);
+  assert.equal(postRestartPreview.status, 200);
+  assert.equal(postRestartPreview.data.migrationStatus, 'applied-needs-verification', 'migration status survives process restart in YDB');
+  assert.equal(postRestartPreview.data.preview.activeLegacyCount, 0, 'cold-start scan reads migrated active designations');
+  const migratedCard = await call(coldBase, '/api/kb/items/' + encodeURIComponent(migratedCandidate.itemId), {}, token);
+  assert.equal(migratedCard.status, 200);
+  assert.equal(migratedCard.data.item.designation, migratedCandidate.newIdentifier);
+  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migratedCandidate.oldIdentifier, 'raw source row remains unchanged after restart');
+
+  const verify = await call(coldBase, '/api/kb/migration/verify', { method: 'POST', body: {
+    sourceHash: postRestartPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true
+  } }, token);
+  assert.equal(verify.status, 200);
+  assert.equal(verify.data.migrationStatus, 'verified-with-text-references');
+
+  await stopServer(server);
+  server = null;
+  const verifyPort = await freePort();
+  const verifyBase = `http://127.0.0.1:${verifyPort}`;
+  server = startServer(verifyPort);
+  await ready(verifyBase);
+  const relogin = await call(verifyBase, '/api/login', { method: 'POST', body: { name: creds.name, authKey: creds.authKey } });
+  assert.equal(relogin.status, 200);
+  const finalPreview = await call(verifyBase, '/api/kb/migration/preview', { method: 'POST', body: {} }, relogin.data.token);
+  assert.equal(finalPreview.data.migrationStatus, 'verified-with-text-references', 'verification status survives a second cold start');
+  const audit = await call(verifyBase, '/api/kb/audit', {}, relogin.data.token);
+  assert.equal(audit.status, 200);
+  assert.ok(audit.data.audit.some(row => row.action === 'migration-rename'));
+  assert.ok(audit.data.audit.some(row => row.action === 'migration-verify'));
+  console.log('kb-ydb-migration: apply, cold-start recovery, raw-source preservation, verify state, and audit persistence passed');
+} finally {
+  for (const child of children) await stopServer(child);
+  await mock.close();
+}
