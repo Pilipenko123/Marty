@@ -140,7 +140,39 @@ try {
   assert.ok(audit.data.audit.some(row => row.action === 'migration-rename'));
   assert.ok(audit.data.audit.some(row => row.action === 'migration-verify'));
   assert.ok(audit.data.audit.some(row => row.action === 'issue-recheck'), 'diagnostic reconciliation audit survives YDB cold start');
-  console.log('kb-ydb-migration: migration, diagnostics, cold-start recovery, raw-source preservation, and audit persistence passed');
+
+  const registry = await call(verifyBase, '/api/kb/items', {}, relogin.data.token);
+  const assembly = registry.data.items.find(item => item.designation === 'ЦТНД.002.009');
+  assert.ok(assembly, 'fixture provides an active assembly for the archive test');
+  const created = await call(verifyBase, '/api/kb/items', { method: 'POST', body: {
+    type: 'detail', name: 'Изолированная YDB archive test', parentItemIds: [assembly.id]
+  } }, relogin.data.token);
+  assert.equal(created.status, 201);
+  const archived = await call(verifyBase, '/api/kb/items/' + encodeURIComponent(created.data.item.id) + '/archive', {
+    method: 'POST', body: { confirm: true }
+  }, relogin.data.token);
+  assert.equal(archived.status, 200, 'YDB archive endpoint stores the confirmed state');
+
+  await stopServer(server);
+  server = null;
+  const archivePort = await freePort();
+  const archiveBase = `http://127.0.0.1:${archivePort}`;
+  server = startServer(archivePort);
+  await ready(archiveBase);
+  const archiveLogin = await call(archiveBase, '/api/login', { method: 'POST', body: { name: creds.name, authKey: creds.authKey } });
+  assert.equal(archiveLogin.status, 200);
+  const archivedCard = await call(archiveBase, '/api/kb/items/' + encodeURIComponent(created.data.item.id), {}, archiveLogin.data.token);
+  assert.equal(archivedCard.status, 200);
+  assert.equal(archivedCard.data.item.status, 'archived', 'archived card remains archived after YDB process cold start');
+  const restored = await call(archiveBase, '/api/kb/items/' + encodeURIComponent(created.data.item.id) + '/restore', {
+    method: 'POST', body: { confirm: true }
+  }, archiveLogin.data.token);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.status, 'active', 'YDB restore returns the card to the active registry');
+  const finalAudit = await call(archiveBase, '/api/kb/audit', {}, archiveLogin.data.token);
+  assert.ok(finalAudit.data.audit.some(row => row.action === 'item-archive' && row.itemId === created.data.item.id));
+  assert.ok(finalAudit.data.audit.some(row => row.action === 'item-restore' && row.itemId === created.data.item.id));
+  console.log('kb-ydb-migration: migration, diagnostics, archive/restore cold starts, source preservation, and audit persistence passed');
 } finally {
   for (const child of children) await stopServer(child);
   await mock.close();
