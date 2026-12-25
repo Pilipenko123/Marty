@@ -8,7 +8,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 // метка выпуска: видна в настройках и в журнале, чтобы всегда знать, что стоит в облаке
-const BUILD = 'pkg3-160';
+const BUILD = 'pkg3-161';
 /* pkg3-80: звук игр — модуль public/game-sound.js (синтез кодом, Web Audio).
    pkg3-81: одиннадцать правок владельца — карта не выделяется пальцем, «Далее»
    ждёт нажатия, находки пишутся прямо на карте, звук просыпается после сна
@@ -904,6 +904,13 @@ function doLogout(silent) {
   document.title = 'SEGA-CHAT';
   screen('auth');
   refreshRegisterGate();   // pkg3-45
+}
+
+// ─────────────────────────────────────────── pkg3-161: recovery escrow
+async function ecdhAesKey(privateKey, peerPubB64) {
+  const peer = await subtle.importKey('raw', fromB64(peerPubB64), EC, false, []);
+  return subtle.deriveKey({ name: 'ECDH', public: peer }, privateKey,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
 // ─────────────────────────────────────────── ключи чатов
@@ -12144,9 +12151,12 @@ $('#btn-profile').addEventListener('click', () => {
     <button class="primary" id="pf-save-pass">Сменить пароль</button>
     <div class="divider"><span>Почта для восстановления</span></div>
     <div id="pf-mail"><div class="tiny muted">Загружаем…</div></div>
+    <div class="divider"><span>Восстановление владельцем</span></div>
+    <div id="pf-admin-recovery"><div class="tiny muted">Загружаем…</div></div>
     <div class="divider"><span>Мои устройства</span></div>
     <div id="pf-devices"><div class="tiny muted">Загружаем…</div></div>`);
   paintPfMail();   // pkg3-64: привязка почты и код восстановления
+  paintAdminRecovery(); // pkg3-161: добровольное эскроу ключей владельцу
   paintPfDevices();   // pkg3-141: где и когда входили
 
   $('#pf-file').addEventListener('change', async e => {
@@ -12229,7 +12239,6 @@ $('#btn-admin').addEventListener('click', async () => {
   renderAdminUsers();
   initBackups();
   renderMemory();
-  initAdminVpn();
 
   $('#ad-users').addEventListener('click', async e => {
     const b = e.target.closest('button[data-id]'); if (!b) return;
@@ -13246,6 +13255,11 @@ function openUserAdmin(id) {
           <span>ссылка на час: человек сам задаст новый пароль, все прежние входы закроются, старая переписка останется закрытой</span></div>
         <button class="mini" id="ua-reset" type="button">Ссылка сброса</button>
       </div>
+      ${u.hasRecoveryEscrow ? `<div class="set-row">
+        <div class="t"><b>Восстановить пароль и прежнюю переписку</b>
+          <span>участник заранее разрешил владельцу расшифровать резерв ключей; это даст доступ к его старым личным и групповым перепискам</span></div>
+        <button class="mini danger" id="ua-escrow-recover" type="button">Восстановить ключи</button>
+      </div>` : ''}
       <div class="set-row">
         <div class="t"><b>Удалить из мессенджера навсегда</b>
           <span>все данные участника стираются с сервера; возврат — только по новому приглашению и новой регистрацией</span></div>
@@ -13270,6 +13284,8 @@ function openUserAdmin(id) {
       $('#rst-ok').addEventListener('click', () => hide($('#modal')));
     } catch (e) { toast('Не получилось: ' + (e.message || e), true); }
   });
+  const escrowRecover = $('#ua-escrow-recover');
+  if (escrowRecover) escrowRecover.addEventListener('click', () => openAdminEscrowRecovery(id));
   $('#ua-display').addEventListener('click', () => openAdminDisplayMerge(id));
   $('#ua-noinvite').addEventListener('change', async e => {
     const list = new Set(pol.blockedUsers || []);
@@ -13311,6 +13327,59 @@ function openUserAdmin(id) {
     } catch (ex) { toast(ex.message, true); }
   });
 }
+// pkg3-161: restore an enrolled user's keys locally on the authorized admin device.
+async function openAdminEscrowRecovery(userId) {
+  const account = (S.adminInv && S.adminInv.users || []).find(x => x.id === userId);
+  if (!account || !account.hasRecoveryEscrow) return toast('Участник не разрешил восстановление ключей', true);
+  if (!S.priv || !S.me || !S.me.isAdmin) return toast('На этом устройстве нет активного ключа владельца', true);
+  if (!confirm('Восстановление загрузит в этот браузер личный ключ и ключ переписки участника. Это даст вам техническую возможность читать его прежние сообщения. Продолжить?')) return;
+  try {
+    const escrow = await api('/api/admin/users/' + encodeURIComponent(userId) + '/recovery-escrow');
+    if (escrow.adminPub !== S.me.pub || !escrow.pub || !escrow.blob) throw new Error('Ключ владельца изменился или копия восстановления повреждена.');
+    const key = await ecdhAesKey(S.priv, escrow.pub);
+    const vault = await decryptJSON(key, escrow.blob);
+    if (!vault || vault.version !== 1 || vault.ownerId !== userId || vault.ownerPub !== escrow.pub
+      || vault.adminId !== S.me.id || typeof vault.roomKey !== 'string' || typeof vault.privateKey !== 'string') {
+      throw new Error('Копия не соответствует этой учётке или ключу владельца.');
+    }
+    const roomKeyRaw = fromB64(vault.roomKey), privateRaw = fromB64(vault.privateKey);
+    vault.roomKey = ''; vault.privateKey = '';
+    if (roomKeyRaw.length !== 32 || privateRaw.length < 32) throw new Error('Копия ключей имеет неверный формат.');
+    const temporaryPassword = toHex(rnd(16));
+    const saltAuth = newSalt(), saltWrap = newSalt();
+    const wrapKey = await aesKeyFrom(temporaryPassword, saltWrap);
+    const credentials = {
+      saltAuth, saltWrap, authKey: toHex(await pbkdf2(temporaryPassword, saltAuth)),
+      wrappedKeyByPass: await aesEncryptBytes(wrapKey, roomKeyRaw),
+      wrappedPriv: await aesEncryptBytes(wrapKey, privateRaw)
+    };
+    roomKeyRaw.fill(0); privateRaw.fill(0);
+    modal('Подготовлено восстановление «' + escrow.name + '»', `<div class="card">
+      <p class="hint">Новый временный пароль создан на этом устройстве. Нажмите кнопку, чтобы применить его, затем передайте пароль участнику лично — не в общий чат. При первом входе пусть он сразу сменит его в профиле.</p>
+      <label>Временный пароль<input id="escrow-temp-pass" readonly value="${temporaryPassword}" autocomplete="off"></label>
+      <p class="tiny muted">Сохранённая переписка останется доступна. Все прежние сеансы участника будут закрыты. Временный пароль известен вам до передачи; действуйте как с секретом.</p>
+      <div class="err" id="escrow-recovery-error"></div>
+      <div class="ask-b"><button class="mini" id="escrow-copy-pass" type="button">Скопировать пароль</button>
+      <button class="mini danger" id="escrow-apply" type="button">Восстановить доступ</button></div>
+    </div>`);
+    $('#escrow-copy-pass').addEventListener('click', () => {
+      const input = $('#escrow-temp-pass'); input.select();
+      try { navigator.clipboard.writeText(input.value); toast('Временный пароль скопирован'); }
+      catch (_) { toast('Скопируйте пароль вручную', true); }
+    });
+    $('#escrow-apply').addEventListener('click', async e => {
+      const button = e.currentTarget, errorBox = $('#escrow-recovery-error');
+      if (!confirm('Применить новый пароль? Прежние входы будут немедленно закрыты.')) return;
+      button.disabled = true; button.textContent = 'Восстанавливаем…'; errorBox.textContent = '';
+      try {
+        await api('/api/admin/users/' + encodeURIComponent(userId) + '/recover-escrow', { method: 'POST', body: credentials });
+        button.textContent = 'Доступ восстановлен'; button.classList.remove('danger'); button.classList.add('primary');
+        toast('Ключи сохранены; передайте временный пароль участнику лично');
+      } catch (error) { errorBox.textContent = error.message || 'Не удалось восстановить учётку'; button.disabled = false; button.textContent = 'Восстановить доступ'; }
+    });
+  } catch (error) { toast('Восстановление не выполнено: ' + (error.message || error), true); }
+}
+
 /** pkg3-61: «поглощение» учётки — старая учётка (потерян пароль) получает имя
  * и аватар другой: вся её переписка отображается новым лицом. Шифрование и
  * авторство не подменяются — только внешность; действие обратимо. */
@@ -13618,6 +13687,52 @@ async function paintPfDevices() {
       toast(r && r.closed ? 'Закрыто входов: ' + r.closed : 'Других входов нет');
       paintPfDevices();
     } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function paintAdminRecovery() {
+  const box = $('#pf-admin-recovery');
+  if (!box) return;
+  let state;
+  try { state = await api('/api/profile'); }
+  catch (e) { box.innerHTML = '<div class="tiny muted">' + escapeHtml(e.message) + '</div>'; return; }
+  const escrow = state.adminRecovery || { enabled: false };
+  const owner = (S.users || []).find(u => u.id === escrow.adminId);
+  const ownerName = owner ? owner.name : 'владелец мессенджера';
+  if (escrow.enabled) {
+    const stale = !owner || !owner.pub || owner.pub !== escrow.adminPub;
+    box.innerHTML = stale
+      ? `<p class="hint">Старая копия привязана к прошлому публичному ключу владельца и больше не восстановится. Отзовите её, затем при желании включите эскроу заново.</p>
+        <button class="mini danger" id="pf-escrow-off" type="button">Отозвать старую копию</button>`
+      : `<p class="hint">Вы разрешили администратору «${escapeHtml(ownerName)}» восстановить ключи этой учётки. Он сможет открыть старую зашифрованную переписку. Владелец хранит только зашифрованную копию, но при восстановлении получает её ключи.</p>
+        <button class="mini danger" id="pf-escrow-off" type="button">Отозвать разрешение</button>`;
+    $('#pf-escrow-off').addEventListener('click', async () => {
+      if (!confirm('Отозвать разрешение? Владелец больше не сможет восстановить старые ключи, если вы потеряете пароль и код.')) return;
+      try { await api('/api/profile', { method: 'POST', body: { adminRecovery: null } }); toast('Разрешение отозвано'); paintAdminRecovery(); }
+      catch (e) { toast(e.message, true); }
+    });
+    return;
+  }
+  const admin = (S.users || []).find(u => u.isAdmin && u.id !== S.me.id && u.pub);
+  if (!admin || !S.priv || !S.privRaw || !S.roomKeyRaw || !S.me.pub) {
+    box.innerHTML = '<p class="hint">Эскроу пока недоступно: нужен активный ключ на этом устройстве и учётка владельца с готовым ключом шифрования.</p>';
+    return;
+  }
+  box.innerHTML = `<p class="hint">По умолчанию владелец не может восстановить ваши ключи. Если включить эскроу, выбранный владелец получит криптографическую возможность читать старые личные и групповые переписки этой учётки. На сервер попадёт только шифрованная копия; расшифровать её сможет владелец со своим закрытым ключом. Это снижает сквозную приватность относительно администратора.</p>
+    <button class="mini" id="pf-escrow-on" type="button">Разрешить восстановление владельцем</button>`;
+  $('#pf-escrow-on').addEventListener('click', async () => {
+    if (!confirm('Разрешить владельцу «' + admin.name + '» восстановить ваши ключи и читать старую переписку при необходимости? Разрешение можно отозвать позже.')) return;
+    const button = $('#pf-escrow-on'); button.disabled = true; button.textContent = 'Шифруем ключи…';
+    try {
+      const key = await ecdhAesKey(S.priv, admin.pub);
+      const blob = await encryptJSON(key, { version: 1, ownerId: S.me.id, ownerPub: S.me.pub,
+        adminId: admin.id, roomKey: toB64(S.roomKeyRaw), privateKey: toB64(S.privRaw), createdAt: Date.now() });
+      await api('/api/profile', { method: 'POST', body: { adminRecovery: {
+        adminId: admin.id, adminPub: admin.pub, ownerPub: S.me.pub, blob
+      } } });
+      toast('Разрешение включено. Владелец получил только зашифрованную копию.');
+      paintAdminRecovery();
+    } catch (e) { button.disabled = false; button.textContent = 'Разрешить восстановление владельцем'; toast(e.message, true); }
   });
 }
 

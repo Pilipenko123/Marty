@@ -1,0 +1,27 @@
+// pkg3-161: opt-in escrow safeguards and explicit privacy contract.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const api = fs.readFileSync(path.join(ROOT, 'lib/api.js'), 'utf8');
+const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+let good = 0, bad = 0;
+const ok = (condition, message) => { console.log((condition ? '  ✓ ' : '  ✗ ПРОВАЛ: ') + message); if (condition) good++; else bad++; };
+ok(api.includes("const BUILD = 'pkg3-161'") && app.includes("const BUILD = 'pkg3-161'"), 'BUILD совпадает в API и клиенте');
+ok(fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8').includes("const STATIC_CACHE = 'sega-static-v155'"), 'кэш статики обновлён для escrow UI');
+ok(api.includes('escrow.adminPub !== recoveryAdmin.pub') && api.includes('escrow.ownerPub !== me.pub'), 'сервер привязывает согласие к публичным ключам обеих сторон');
+ok(api.includes("escrow.adminPub !== me.pub") && api.includes("u.recoveryEscrow.adminPub !== me.pub"), 'владелец с заменённым ключом не может получить или применить старую копию');
+ok(api.includes("pathname.startsWith('/api/admin/')") && api.includes("if (!me.isAdmin) return E(403"), 'эндпоинты восстановления закрыты для не-администраторов');
+ok(api.includes("if (escrow === null || escrow === false") && api.includes('me.recoveryEscrow = null'), 'участник может отозвать согласие');
+ok(app.includes("adminRecovery: null") && app.includes('Разрешить восстановление владельцем'), 'профиль содержит явное включение и отзыв');
+ok(app.includes('ключу владельца') && app.includes('Отзовите её'), 'при смене ключа владельца UI объясняет, что старое escrow надо отозвать');
+ok(app.includes('Это снижает сквозную приватность') && app.includes('читать его прежние сообщения'), 'перед согласием UI предупреждает о доступе к старой переписке');
+ok(app.includes("'AES-GCM'") && app.includes('deriveKey') && app.includes('privateKey: toB64(S.privRaw)'), 'в браузере шифруется личный ключ средствами ECDH/AES-GCM');
+ok(app.includes("'/recover-escrow'") && app.includes('temporaryPassword'), 'восстановление меняет парольные обёртки и генерирует временный пароль в браузере');
+ok(!app.includes('initAdminVpn'), 'панель администратора не вызывает отсутствующий Arena/VPN-интерфейс');
+ok(readme.includes('ранее скачанные владельцем') && readme.includes('Без предварительного согласия'), 'документация явно описывает пределы отзыва и невозможность восстановления без opt-in');
+ok(pkg.scripts.test.includes('node test/escrow161.mjs'), 'проверка privacy-контракта включена в npm test');
+console.log(`\n  ИТОГ: ${good} ✓, ${bad} провалов\n`);
+if (bad) process.exitCode = 1;

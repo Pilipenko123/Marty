@@ -28,7 +28,7 @@ const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиен
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-160';
+const BUILD = 'pkg3-161';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 
@@ -4811,6 +4811,8 @@ function createApi(store, opts = {}) {
       return J(200, {
         email: me.email || '', emailConfirmed: !!me.emailConfirmed,
         hasRecoveryBlob: !!me.recoveryBlob,
+        adminRecovery: me.recoveryEscrow ? { enabled: true, adminId: me.recoveryEscrow.adminId,
+          adminPub: me.recoveryEscrow.adminPub } : { enabled: false },
         // pkg3-140: только владельцу — чтобы он видел поломку почты, не дожидаясь жалобы
         mail: me.isAdmin ? { configured: smtp.enabled(), last: db.mailStatus || null } : undefined
       });
@@ -4903,6 +4905,27 @@ function createApi(store, opts = {}) {
           me.recoveryBlob = String(b.recoveryBlob);
         }
       }
+      // pkg3-161: participant opt-in recovery escrow. The server stores only a
+      // ciphertext sealed to one administrator's ECDH public key.
+      if (b.adminRecovery !== undefined) {
+        const escrow = b.adminRecovery;
+        if (escrow === null || escrow === false || (escrow && escrow.enabled === false)) {
+          me.recoveryEscrow = null;
+        } else {
+          if (!escrow || typeof escrow !== 'object' || typeof escrow.adminId !== 'string'
+            || typeof escrow.adminPub !== 'string' || typeof escrow.ownerPub !== 'string'
+            || typeof escrow.blob !== 'string' || escrow.blob.length < 32 || escrow.blob.length > 32768) {
+            return E(400, 'Некорректная зашифрованная копия для восстановления');
+          }
+          const recoveryAdmin = db.users.find(x => x.id === escrow.adminId && x.isAdmin);
+          if (!recoveryAdmin || recoveryAdmin.id === me.id || !me.pub
+            || escrow.adminPub !== recoveryAdmin.pub || escrow.ownerPub !== me.pub) {
+            return E(400, 'Ключи участника и владельца не совпадают; обновите страницу и попробуйте снова');
+          }
+          me.recoveryEscrow = { adminId: recoveryAdmin.id, adminPub: recoveryAdmin.pub,
+            ownerPub: me.pub, blob: escrow.blob, updatedAt: Date.now() };
+        }
+      }
       save();
       return J(200, { user: publicUser(me), wrappedPriv: me.wrappedPriv || null });
     }
@@ -4962,7 +4985,9 @@ function createApi(store, opts = {}) {
             id: u.id, name: u.name, isAdmin: !!u.isAdmin,
             invitedBy: u.invitedBy || 'root', createdAt: u.createdAt || 0,
             bannedUntil: u.bannedUntil || 0,   // pkg3-59: отметка действующего бана
-            displayAs: u.displayAs || null     // pkg3-61: чью внешность носит учётка
+            displayAs: u.displayAs || null,    // pkg3-61: чью внешность носит учётка
+            hasRecoveryEscrow: !!(u.recoveryEscrow && u.recoveryEscrow.adminId === me.id
+              && u.recoveryEscrow.adminPub === me.pub && u.recoveryEscrow.ownerPub === u.pub) // pkg3-161
           })),
           invites: db.invites.map(i => ({
             id: i.id, ownerId: i.ownerId, state: inviteState(i, now),
@@ -5053,6 +5078,53 @@ function createApi(store, opts = {}) {
           }
           save();
           return J(200, { ok: true, bannedUntil: u.bannedUntil || 0 });
+        }
+        // pkg3-161: admin retrieves only its own user's opt-in ciphertext.
+        if (method === 'GET' && action === 'recovery-escrow') {
+          const escrow = u.recoveryEscrow;
+          if (!escrow || escrow.adminId !== me.id || escrow.adminPub !== me.pub || !escrow.blob || escrow.ownerPub !== u.pub)
+            return E(404, 'Участник не включил восстановление через этого владельца');
+          return J(200, { id: u.id, name: u.name, pub: u.pub, adminPub: escrow.adminPub,
+            blob: escrow.blob, updatedAt: escrow.updatedAt || 0 });
+        }
+        // pkg3-161: preserve keys after decrypting the opt-in escrow in the
+        // administrator's browser. Plaintext keys/password never reach server.
+        if (method === 'POST' && action === 'recover-escrow') {
+          if (u.id === me.id) return E(400, 'Нельзя восстановить собственную учётку через это действие');
+          if (!u.recoveryEscrow || u.recoveryEscrow.adminId !== me.id || u.recoveryEscrow.adminPub !== me.pub
+            || u.recoveryEscrow.ownerPub !== u.pub) return E(403, 'Нет действующей копии восстановления для этой учётки');
+          if (throttle('admin-recovery:' + me.id + ':' + u.id, 5)) return E(429, 'Слишком много восстановлений для этого участника');
+          const body = req.body || {};
+          for (const key of ['saltAuth', 'authKey', 'saltWrap', 'wrappedKeyByPass', 'wrappedPriv']) {
+            if (typeof body[key] !== 'string' || !body[key] || body[key].length > 16384)
+              return E(400, 'Не хватает корректного поля ' + key);
+          }
+          if (!/^[a-f0-9]{32}$/i.test(body.saltAuth) || !/^[a-f0-9]{32}$/i.test(body.saltWrap)
+            || !/^[a-f0-9]{64}$/i.test(body.authKey)) return E(400, 'Некорректные параметры нового пароля');
+          // AES-GCM wrappers carry a 12-byte IV, at least 32 bytes of plaintext,
+          // and a 16-byte authentication tag. Reject accidental empty/bad wraps
+          // before replacing the user's only remaining key wrappers.
+          for (const key of ['wrappedKeyByPass', 'wrappedPriv']) {
+            const value = body[key];
+            if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value) || Buffer.from(value, 'base64').length < 60)
+              return E(400, 'Некорректная зашифрованная обёртка ключа');
+          }
+          u.saltAuth = body.saltAuth;
+          u.authHash = hashSecret(body.authKey, body.saltAuth);
+          u.saltWrap = body.saltWrap;
+          u.wrappedKeyByPass = body.wrappedKeyByPass;
+          u.wrappedPriv = body.wrappedPriv;
+          // The public ECDH identity stays intact; only the password wrappers change.
+          db.recover = (db.recover || []).filter(x => x.uid !== u.id);
+          db.resets = (db.resets || []).filter(x => x.uid !== u.id);
+          await store.loadSessions();
+          for (const [token, session] of Object.entries(db.sessions)) if (session.uid === u.id) {
+            delete db.sessions[token];
+            try { store.dropSession(token); } catch (_) {}
+          }
+          adminLogAdd(me.id, 'восстановил доступ и ключи «' + u.name + '» через согласованную копию восстановления');
+          save();
+          return J(200, { ok: true, name: u.name, sessionsClosed: true });
         }
         // pkg3-135: владелец выдаёт участнику ОДНОРАЗОВУЮ ссылку сброса пароля.
         // Нужна, когда человек забыл пароль и потерял код восстановления:
