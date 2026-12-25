@@ -1,7 +1,7 @@
 // pkg3-158: board skins belong to the game and are synchronized to both players.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { readSrc } from './build.mjs';
+import { BUILD, readSrc } from './build.mjs';
 
 const app = readSrc('public/app.js');
 const api = readSrc('lib/api.js');
@@ -33,7 +33,8 @@ ok(/\.board\[data-board-skin="wood"\][^{]*\{[^}]*board-skin-wood\.png/.test(css)
 ok(css.includes('.board[data-board-skin="neon"] .sq.dark') && css.includes('.board[data-board-skin="neon"] .sq.light'), 'неоновые плитки выровнены по клеткам 8×8');
 ok(!fs.existsSync(new URL('../public/img/board-mark-crack.svg', import.meta.url))
   && !fs.existsSync(new URL('../public/img/board-mark-doodle.svg', import.meta.url)), 'прежние отдельные накладки удалены');
-ok(sw.includes("const STATIC_CACHE = 'sega-static-v155'"), 'кэш статики повышен до v155');
-ok(api.includes("const BUILD = 'pkg3-161'") && app.includes("const BUILD = 'pkg3-161'"), 'BUILD совпадает в клиенте и на сервере');
+const staticCacheVersion = Number(/const STATIC_CACHE = 'sega-static-v(\d+)'/.exec(sw)?.[1] || 0);
+ok(staticCacheVersion >= 159, `кэш статики обновлён для актуальных ассетов (v${staticCacheVersion})`);
+ok(api.includes("const BUILD = '" + BUILD + "'") && app.includes("const BUILD = '" + BUILD + "'"), 'BUILD совпадает в клиенте и на сервере: ' + BUILD);
 ok(pkg.scripts.test.includes('node test/boardskins158.mjs'), 'проверка скинов включена в npm test');
 console.log(`\n  ИТОГ: ${good} ✓, провалов нет\n`);

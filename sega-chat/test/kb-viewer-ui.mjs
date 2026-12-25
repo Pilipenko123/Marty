@@ -6,6 +6,15 @@ import { JSDOM } from 'jsdom';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+const styles = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
+assert.match(styles, /\.rail-bottom\{[^}]*display:grid;grid-template-columns:minmax\(0,1fr\) 42px/,
+  'chat rail footer uses a grid so the KB action cannot crush the server-memory meter');
+assert.match(styles, /\.rail-bottom \.memory\{[^}]*grid-column:1;grid-row:1/,
+  'server-memory meter keeps its own full-width footer row');
+assert.match(styles, /\.rail-bottom \.kb-rail-button\{[^}]*grid-column:1;grid-row:2/,
+  'KB button occupies a separate row under the server-memory meter');
+assert.match(styles, /\.rail-bottom \.gear\{[^}]*grid-column:2;grid-row:1 \/ span 2/,
+  'settings gear sits beside the two footer actions');
 const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
 const { window } = dom;
 const requests = [];
