@@ -6,7 +6,7 @@
 
 const crypto = require('crypto');
 
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 function emptyDb() {
   return {
@@ -31,6 +31,8 @@ function emptyDb() {
     bondReqs: [],   // pkg3-47: { id, from, to, chat, createdAt, state:'pending'|'accepted'|'declined' }
     invitePolicy: { globalOff: false, blockedUsers: [], blockedChats: [] },  // pkg3-45/48
     adminLog: [],   // pkg3-45: журнал администратора { at, by, what }
+    kbAccess: {},   // KB-UZNTECH: userId -> admin|editor|reader (separate from messenger admin)
+    kbAdminId: null, // KB-UZNTECH: initial owner, migrates to the first existing messenger admin
     emergencyRegUntil: 0,  // pkg3-45: до какого момента открыта аварийная регистрация по кодовой фразе
     archives: [],   // { file, createdAt, count, bytes, chat }
     seq: 0,
@@ -74,6 +76,12 @@ function migrate(db) {
   if (!db.chg) db.chg = 0;
   if (!Array.isArray(db.changes)) db.changes = [];
   if (!Array.isArray(db.backups)) db.backups = [];
+  if (!db.kbAccess || typeof db.kbAccess !== 'object' || Array.isArray(db.kbAccess)) db.kbAccess = {};
+  if (!db.users.some(u => u.id === db.kbAdminId)) db.kbAdminId = (db.users.find(u => u.isAdmin) || {}).id || null;
+  for (const [uid, role] of Object.entries(db.kbAccess)) {
+    if (!db.users.some(u => u.id === uid) || !['admin', 'editor', 'reader'].includes(role)) delete db.kbAccess[uid];
+  }
+  if (db.kbAdminId && !['admin', 'editor', 'reader'].includes(db.kbAccess[db.kbAdminId])) db.kbAccess[db.kbAdminId] = 'admin';
   if (!Array.isArray(db.resets)) db.resets = [];   // pkg3-135: ссылки сброса пароля
   // pkg3-154: синхронизация папок. Старые базы получают пустые коллекции без
   // переноса переписки; ключи папок сюда не попадают (только зашифрованные свёртки).

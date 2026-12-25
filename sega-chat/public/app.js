@@ -534,6 +534,7 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     const err = new Error(data.error || 'Ошибка запроса');
     err.code = data.code || null;
+    err.status = res.status;
     err.until = data.until || 0;
     err.retryAfter = Number(data.retryAfter) || 0;
     err.traceId = data.traceId || '';
@@ -545,7 +546,13 @@ async function api(path, opts = {}) {
 }
 // Narrow bridge for isolated feature modules; the normal authenticated API
 // client retains and attaches the existing SEGA-CHAT session token.
-if (typeof window !== 'undefined') window.SEGA_KB_API = (path) => api(path);
+if (typeof window !== 'undefined') {
+  window.SEGA_KB_API = (path, opts) => api(path, opts || {});
+  window.SEGA_KB_GET_ROLE = () => S.me && S.me.kbRole || null;
+  window.SEGA_KB_GET_UID = () => S.me && S.me.id || null;
+  window.SEGA_KB_GET_USAGE = () => S.usage;
+  window.SEGA_KB_REFRESH = () => sync(false);
+}
 
 /** pkg3-59: пользователь, попавший под бан на сутки, узнаёт причину честно:
  * жалоба, срок, и что данные сохранятся. Показывается один раз — при входе
@@ -1582,8 +1589,12 @@ function addMessages(list) {
   return fresh;
 }
 async function applySyncMeta(data) {
+  const prevKbRole = S.me && S.me.kbRole;
   S.users = data.users;
   S.me = data.me;
+  if (typeof window !== 'undefined' && prevKbRole !== S.me.kbRole) {
+    window.dispatchEvent(new CustomEvent('sega:kb-role', { detail: S.me.kbRole || null }));
+  }
   S.usage = data.usage;
   S.chats = data.chats;
   // pkg3-80: игры, из которых человек вышел «мгновенно», не показываются, даже
@@ -2421,10 +2432,10 @@ async function decodeAvatar(user) {
 function renderAll() {
   if (!S.me) return;
   const sig = JSON.stringify([
-    S.seq, S.messages.length, S.view, S.threadId, S.quote, S.highlight, S.usage.bytes, S.railFilter,
+    S.seq, S.messages.length, S.view, S.threadId, S.quote, S.highlight, S.usage.bytes, S.usage.limit, S.usage.percent, S.railFilter, S.me.kbRole,
     (S.sections || []).map(x => [x.id, x.name, (x.chats || []).length]),
     S.chats.map(c => [c.id, c.members.length, chatTitle(c), c.lastTs, c.archivedByName, c.archivedAt, (c.game || {}).boardSkin || 'wood']),
-    S.users.map(u => [u.id, u.name, u.isAdmin, !!u.avatar, isOnline(u), u.reads])
+    S.users.map(u => [u.id, u.name, u.isAdmin, u.kbRole, !!u.avatar, isOnline(u), u.reads])
   ]);
   if (sig === S.sig) return;
   S.sig = sig;
@@ -2438,7 +2449,9 @@ function openProfileWithStatus() {
   setTimeout(() => { const el = $('#pf-status'); if (el) el.focus(); }, 80);
 }
 function renderMe() {
-  $('#me-avatar').innerHTML = avatarHtml(S.me, '', true);
+  const kbAdmin = S.me.kbRole === 'admin';
+  $('#me-avatar').innerHTML = `<span class="kb-me-avatar">${avatarHtml(S.me, '', true)}${kbAdmin ? '<span class="kb-avatar-badge" title="Администратор КБ">КБ</span>' : ''}</span>`;
+  $('#btn-kb-open').classList.toggle('hidden', !S.me.kbRole);
   $('#me-name').textContent = S.me.name;
   const st = (S.me && S.me.status) || '';
   $('#me-sub').textContent = (S.me.isAdmin ? 'администратор · ' : '') + (st || 'в сети');
@@ -8710,6 +8723,7 @@ function renderMemory() {
     const txt = usagePartsText(u);
     parts.textContent = txt || '—';
   }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sega:usage', { detail: u }));
 }
 
 // ─────────────────────────────────────────────────────────── pkg3-74:

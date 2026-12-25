@@ -1,9 +1,10 @@
-/* KB-UZNTECH: isolated, browser-local first-stage structure viewer. */
+/* KB-UZNTECH: isolated first-stage structure viewer and role manager. */
 (function () {
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '' };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null };
+  const storageKey = () => KEY + ':' + (state.userId || 'unknown');
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
@@ -24,8 +25,23 @@
     const el = $('kb-status'); if (!el) return;
     el.textContent = text || ''; el.classList.toggle('error', !!bad);
   }
+  function formatBytes(value) {
+    const n = Math.max(0, Number(value) || 0);
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' КБ';
+    if (n < 1024 * 1024 * 1024) return (n / 1048576).toFixed(1) + ' МБ';
+    return (n / 1073741824).toFixed(2) + ' ГБ';
+  }
+  function updateUsage(usage) {
+    if (!usage) return;
+    const pct = Math.max(0, Math.min(100, Number(usage.percent) || 0));
+    $('kb-mem-pct').textContent = pct + '%';
+    $('kb-mem-fill').style.width = pct + '%';
+    $('kb-mem-fill').classList.toggle('hot', pct >= 80);
+    $('kb-mem-detail').textContent = formatBytes(usage.bytes) + ' из ' + formatBytes(usage.limit);
+  }
   function saveRecords(records) {
-    try { localStorage.setItem(KEY, JSON.stringify(records)); }
+    try { localStorage.setItem(storageKey(), JSON.stringify(records)); }
     catch (_) { throw new Error('Недостаточно места в хранилище браузера — импорт не сохранён'); }
   }
   function useRecords(records) {
@@ -34,94 +50,132 @@
     state.opened.clear();
     draw();
   }
+  function clearLocalData() {
+    try { localStorage.removeItem(storageKey()); } catch (_) {}
+    state.records = []; state.tree = null; state.opened.clear();
+  }
   function loadSaved() {
     try {
-      const raw = localStorage.getItem(KEY);
+      const raw = localStorage.getItem(storageKey());
       if (!raw) return false;
       useRecords(KBStructure.normalizeStructureRows(JSON.parse(raw)));
       return true;
-    } catch (_) { localStorage.removeItem(KEY); return false; }
+    } catch (_) { try { localStorage.removeItem(storageKey()); } catch (e) {} return false; }
   }
   function markMatchesAndAncestors(query) {
-    const matching = new Set();
-    if (!query) return matching;
+    const hits = new Set();
+    if (!query) return { hits, reveal: hits };
     const q = query.toLocaleLowerCase('ru');
-    for (const item of state.records) if ((item.id + ' ' + item.name).toLocaleLowerCase('ru').includes(q)) matching.add(item.id);
-    for (const id of [...matching]) {
+    for (const item of state.records) if ((item.designation + ' ' + item.name).toLocaleLowerCase('ru').includes(q)) hits.add(item.id);
+    const reveal = new Set(hits);
+    for (const id of hits) {
       const todo = [id], visited = new Set();
       while (todo.length) {
         const current = todo.pop(); if (visited.has(current)) continue; visited.add(current);
         const item = state.tree.map.get(current);
         if (!item) continue;
         for (const parentId of item.parents) {
-          if (state.tree.map.has(parentId)) { matching.add(parentId); todo.push(parentId); }
+          const parent = state.tree.byDesignation.get(parentId);
+          if (parent) { reveal.add(parent.id); todo.push(parent.id); }
         }
       }
     }
-    return matching;
+    return { hits, reveal };
   }
-  function nodeHtml(node, path, reveal) {
+  function nodeHtml(node, path, reveal, hits) {
     const cycle = path.has(node.id);
-    const children = cycle ? [] : node.children;
+    const allChildren = cycle ? [] : node.children;
+    const children = state.query ? allChildren.filter(child => reveal.has(child.id)) : allChildren;
     const hasChildren = children.length > 0;
-    const isOpen = hasChildren && (state.opened.has(node.id) || (reveal && reveal.has(node.id)));
+    const isOpen = hasChildren && (state.opened.has(node.id) || (state.query && reveal.has(node.id)));
     const nextPath = new Set(path); nextPath.add(node.id);
-    const highlighted = reveal && reveal.has(node.id) && state.query;
+    const highlighted = hits && hits.has(node.id);
     const label = esc(node.name || 'Без наименования');
-    const childBody = isOpen ? '<div class="kb-children">' + children.map(child => nodeHtml(child, nextPath, reveal)).join('') + '</div>' : '';
+    const code = esc(node.designation || 'Без обозначения');
+    const childBody = isOpen ? '<div class="kb-children">' + children.map(child => nodeHtml(child, nextPath, reveal, hits)).join('') + '</div>' : '';
     return '<div class="kb-node' + (highlighted ? ' is-match' : '') + '">' +
       '<div class="kb-node-row">' +
       (hasChildren ? '<button class="kb-toggle" type="button" data-kb-toggle="' + esc(node.id) + '" aria-expanded="' + isOpen + '" aria-label="' + (isOpen ? 'Свернуть' : 'Раскрыть') + '">' + (isOpen ? '−' : '+') + '</button>' : '<span class="kb-toggle-spacer"></span>') +
-      '<span class="kb-node-code">' + esc(node.id) + '</span><span class="kb-node-name">' + label + '</span>' +
+      '<span class="kb-node-code">' + code + '</span><span class="kb-node-name">' + label + '</span>' +
       (node.parents.length > 1 ? '<span class="kb-multiparent" title="Несколько родителей">' + node.parents.length + ' род.</span>' : '') +
       (cycle ? '<span class="kb-cycle">цикл</span>' : '') +
       '</div>' + childBody + '</div>';
   }
+  function errorHtml(issue) {
+    const item = state.tree.map.get(issue.itemId) || {};
+    const code = item.designation || 'Без обозначения';
+    return '<article class="kb-issue"><span class="kb-issue-tag">' + esc(issue.text) + '</span><strong>' + esc(code) + '</strong>' +
+      (issue.value ? '<small>Проблемное значение: ' + esc(issue.value) + '</small>' : '') + '</article>';
+  }
   function draw() {
     const treeEl = $('kb-tree'), statsEl = $('kb-stats');
     if (!treeEl || !state.tree) return;
-    const t = state.tree, query = state.query.trim(), reveal = markMatchesAndAncestors(query);
-    const groups = [
-      ['Основные изделия', t.mainRoots],
-      ['Прочие изделия и компоненты', t.otherRoots],
-      ['Связанные циклом записи', t.detached]
-    ];
+    const t = state.tree, query = state.query.trim(), matchSets = markMatchesAndAncestors(query);
+    const { hits, reveal } = matchSets;
+    const groups = [['Основные изделия', t.mainRoots], ['Прочие изделия и компоненты', t.otherRoots]];
     if (query) {
-      const matches = state.records.filter(x => (x.id + ' ' + x.name).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')));
+      const matches = state.records.filter(item => hits.has(item.id));
       if (!matches.length) treeEl.innerHTML = '<div class="kb-empty">Ничего не найдено по запросу «' + esc(query) + '».</div>';
-      else treeEl.innerHTML = '<div class="kb-section-title">Результаты поиска · ' + matches.length + '</div>' + matches.map(item => {
-        const parentText = item.parents.length ? item.parents.join(', ') : 'Корневой элемент';
-        return '<article class="kb-result"><strong>' + esc(item.id) + '</strong><span>' + esc(item.name || 'Без наименования') + '</span><small>Родители: ' + esc(parentText) + '</small></article>';
-      }).join('');
+      else {
+        const pathSections = groups.map(([title, nodes]) => {
+          const visibleRoots = nodes.filter(node => reveal.has(node.id));
+          if (!visibleRoots.length) return '';
+          return '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + visibleRoots.length + '</span></h2><div class="kb-root-list">' + visibleRoots.map(node => nodeHtml(node, new Set(), reveal, hits)).join('') + '</div></section>';
+        }).join('');
+        const reachable = new Set(), walk = node => { if (reachable.has(node.id)) return; reachable.add(node.id); for (const child of node.children) walk(child); };
+        for (const [, roots] of groups) for (const node of roots) walk(node);
+        const outside = matches.filter(item => !reachable.has(item.id));
+        const outsideHtml = outside.length ? '<section class="kb-section kb-search-unrooted"><h2 class="kb-section-title">Найдено вне корректного дерева <span>' + outside.length + '</span></h2>' + outside.map(item => {
+          const parentText = item.parents.length ? item.parents.join(', ') : 'Корневой элемент';
+          return '<article class="kb-result has-issue"><strong>' + esc(item.designation || 'Без обозначения') + '</strong><span>' + esc(item.name || 'Без наименования') + '</span><small>Родители: ' + esc(parentText) + '</small></article>';
+        }).join('') + '</section>' : '';
+        treeEl.innerHTML = '<div class="kb-section-title kb-search-count">Найдено карточек: ' + matches.length + ' · совпадения подсвечены, пути раскрыты</div>' + pathSections + outsideHtml;
+      }
     } else {
-      treeEl.innerHTML = groups.filter(g => g[1].length).map(([title, nodes]) => '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + nodes.length + '</span></h2><div class="kb-root-list">' + nodes.map(node => nodeHtml(node, new Set(), reveal)).join('') + '</div></section>').join('') || '<div class="kb-empty">В структуре пока нет корневых записей.</div>';
+      const sections = groups.filter(g => g[1].length).map(([title, nodes]) => '<section class="kb-section"><h2 class="kb-section-title">' + esc(title) + '<span>' + nodes.length + '</span></h2><div class="kb-root-list">' + nodes.map(node => nodeHtml(node, new Set(), reveal, hits)).join('') + '</div></section>').join('');
+      const issues = t.errors.length ? '<section class="kb-section kb-errors"><h2 class="kb-section-title">Ошибки структуры КД <span>' + t.errors.length + '</span></h2><div class="kb-issues-list">' + t.errors.map(errorHtml).join('') + '</div><p class="kb-issue-foot">Проблемные записи сохранены; автоматическое исправление и переименование не выполняются.</p></section>' : '';
+      treeEl.innerHTML = sections + issues || '<div class="kb-empty">В структуре пока нет корневых записей.</div>';
     }
-    statsEl.innerHTML = '<b>' + t.stats.records + '</b> записей <span>·</span> <b>' + t.stats.roots + '</b> корневых <span>·</span> <b>' + t.stats.multiParent + '</b> с несколькими родителями' + (t.missingParents.length ? '<div class="kb-warning">Не найдены родительские записи: ' + t.missingParents.length + '</div>' : '');
+    statsEl.innerHTML = '<b>' + t.stats.records + '</b> записей <span>·</span> <b>' + t.stats.mainRoots + '</b> основных изделий <span>·</span> <b>' + t.stats.multiParent + '</b> с несколькими родителями' +
+      (t.stats.errors ? '<div class="kb-warning">Проблем структуры: ' + t.stats.errors + (t.stats.legacy ? ' · старых обозначений ЛЭУТ: ' + t.stats.legacy : '') + '</div>' : '<div class="kb-ok">Ошибок структуры не найдено</div>');
   }
   function showWelcome(message) {
-    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">KB</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальные данные. Импортируйте подготовленный data.js или JSON-массив записей. JavaScript-код из файла не исполняется.') + '</p><button class="kb-button" type="button" data-kb-import>Выбрать файл</button></div>';
+    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">КБ</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальную структуру. Импортируйте data.js или JSON. JavaScript-код из файла не исполняется.') + '</p><button class="kb-button" type="button" data-kb-import>Выбрать файл</button></div>';
     $('kb-stats').textContent = 'Нет сохранённых данных';
   }
-  function open() {
+  async function open() {
+    if (typeof window.SEGA_KB_API !== 'function' || !window.SEGA_KB_GET_ROLE || !window.SEGA_KB_GET_ROLE()) return;
+    const currentUser = window.SEGA_KB_GET_UID && window.SEGA_KB_GET_UID();
+    if (currentUser !== state.userId) { state.userId = currentUser; state.records = []; state.tree = null; state.opened.clear(); }
     $('kb-workspace').classList.remove('hidden');
     document.body.classList.add('kb-open');
-    if (!state.tree && !loadSaved()) {
-      $('kb-tree').innerHTML = '<div class="kb-empty">Загружаю начальную структуру…</div>';
-      if (typeof window.SEGA_KB_API === 'function') {
-        window.SEGA_KB_API('/api/kb/seed').then(payload => {
-          if (state.tree) return;
-          const rows = KBStructure.normalizeStructureRows(payload && payload.rows);
-          useRecords(rows);
-          try { saveRecords(rows); setStatus('Начальная структура сохранена только в этом браузере.'); }
-          catch (e) { setStatus('Структура загружена для просмотра, но браузер не смог сохранить её: ' + e.message, true); }
-        }).catch(error => {
-          if (!state.tree) showWelcome('Не получилось получить начальную структуру (' + (error.message || 'ошибка сети') + '). Можно повторить позже или импортировать data.js вручную.');
-        });
-      } else showWelcome();
+    updateUsage(window.SEGA_KB_GET_USAGE && window.SEGA_KB_GET_USAGE());
+    $('kb-access-open').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    state.role = window.SEGA_KB_GET_ROLE();
+    $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
+    try {
+      // Re-check on each opening so a revoked role cannot keep using a stale local copy.
+      const payload = await window.SEGA_KB_API('/api/kb/seed');
+      state.role = payload.role;
+      $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      if (!state.tree && !loadSaved()) {
+        const rows = KBStructure.normalizeStructureRows(payload.rows);
+        useRecords(rows);
+        try { saveRecords(rows); setStatus('Начальная структура сохранена в кэше этого браузера.'); }
+        catch (e) { setStatus('Структура доступна для просмотра, но кэш браузера не сохранён: ' + e.message, true); }
+      } else draw();
+    } catch (error) {
+      if (error.status === 403 || /нет доступа к КБ/i.test(error.message || '')) {
+        clearLocalData(); close();
+        $('btn-kb-open').classList.add('hidden');
+        if (typeof window.SEGA_KB_REFRESH === 'function') window.SEGA_KB_REFRESH().catch(() => {});
+        return;
+      }
+      showWelcome('Не получилось получить структуру (' + (error.message || 'ошибка сети') + '). Можно повторить позже или импортировать data.js вручную.');
     }
     setTimeout(() => $('kb-search').focus(), 40);
   }
-  function close() { $('kb-workspace').classList.add('hidden'); document.body.classList.remove('kb-open'); }
+  function close() { $('kb-workspace').classList.add('hidden'); $('kb-access-dialog').classList.add('hidden'); document.body.classList.remove('kb-open'); }
   function importFile(file) {
     if (!file) return;
     setStatus('Читаю «' + file.name + '»…');
@@ -132,10 +186,40 @@
       catch (e) { setStatus('Данные загружены для просмотра, но браузер не смог их сохранить: ' + e.message, true); }
     }).catch(error => setStatus(error.message || 'Не удалось импортировать файл', true));
   }
+  async function openAccess() {
+    if (state.role !== 'admin') return;
+    $('kb-access-dialog').classList.remove('hidden');
+    $('kb-access-list').innerHTML = '<div class="kb-empty">Загружаю участников…</div>';
+    $('kb-access-status').textContent = '';
+    try {
+      const data = await window.SEGA_KB_API('/api/kb/access');
+      const selfId = window.SEGA_KB_GET_UID && window.SEGA_KB_GET_UID();
+      $('kb-access-list').innerHTML = (data.users || []).map(user => '<label class="kb-access-row"><span><b>' + esc(user.name) + '</b>' + (user.id === selfId ? '<small>это вы</small>' : '') + '</span><select data-kb-user="' + esc(user.id) + '" data-original="' + esc(user.role) + '">' +
+        '<option value="">Нет доступа</option><option value="reader"' + (user.role === 'reader' ? ' selected' : '') + '>Читатель</option><option value="editor"' + (user.role === 'editor' ? ' selected' : '') + '>Редактор</option><option value="admin"' + (user.role === 'admin' ? ' selected' : '') + '>Администратор КБ</option></select></label>').join('') || '<div class="kb-empty">Нет участников.</div>';
+    } catch (error) { $('kb-access-list').innerHTML = '<div class="kb-error-text">' + esc(error.message) + '</div>'; }
+  }
+  async function saveAccess() {
+    if (state.role !== 'admin') return;
+    const button = $('kb-access-save'); button.disabled = true;
+    $('kb-access-status').textContent = 'Сохраняю…';
+    try {
+      const selects = [...$('kb-access-list').querySelectorAll('[data-kb-user]')];
+      const changed = selects.filter(el => el.value !== el.dataset.original)
+        .sort((a, b) => (a.value === 'admin' ? 0 : 1) - (b.value === 'admin' ? 0 : 1));
+      for (const el of changed) await window.SEGA_KB_API('/api/kb/access', { method: 'POST', body: { userId: el.dataset.kbUser, role: el.value } });
+      $('kb-access-status').textContent = changed.length ? 'Права сохранены.' : 'Изменений нет.';
+      if (typeof window.SEGA_KB_REFRESH === 'function') await window.SEGA_KB_REFRESH();
+      await openAccess();
+    } catch (error) { $('kb-access-status').textContent = error.message || 'Не удалось сохранить права'; }
+    button.disabled = false;
+  }
 
   document.addEventListener('DOMContentLoaded', () => {
     $('btn-kb-open').addEventListener('click', open);
     $('kb-close').addEventListener('click', close);
+    $('kb-access-open').addEventListener('click', openAccess);
+    $('kb-access-close').addEventListener('click', () => $('kb-access-dialog').classList.add('hidden'));
+    $('kb-access-save').addEventListener('click', saveAccess);
     $('kb-import-trigger').addEventListener('click', () => $('kb-file').click());
     $('kb-tree').addEventListener('click', event => {
       const button = event.target.closest('[data-kb-toggle], [data-kb-import]');
@@ -146,9 +230,19 @@
       draw();
     });
     $('kb-file').addEventListener('change', event => { importFile(event.target.files && event.target.files[0]); event.target.value = ''; });
-    $('kb-search').addEventListener('input', event => { state.query = event.target.value; draw(); });
+    $('kb-search').addEventListener('input', event => { state.query = event.target.value.trim(); draw(); });
     $('kb-expand-all').addEventListener('click', () => { if (state.tree) { for (const item of state.records) state.opened.add(item.id); draw(); } });
     $('kb-collapse-all').addEventListener('click', () => { state.opened.clear(); draw(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('kb-workspace').classList.contains('hidden')) close(); });
+    window.addEventListener('sega:usage', event => updateUsage(event.detail));
+    window.addEventListener('sega:kb-role', event => {
+      state.role = event.detail || null;
+      $('btn-kb-open').classList.toggle('hidden', !state.role);
+      $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      if (!state.role) { clearLocalData(); close(); }
+    });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') {
+      if (!$('kb-access-dialog').classList.contains('hidden')) $('kb-access-dialog').classList.add('hidden');
+      else if (!$('kb-workspace').classList.contains('hidden')) close();
+    }});
   });
 })();

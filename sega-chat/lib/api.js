@@ -1107,6 +1107,7 @@ function createApi(store, opts = {}) {
     const t = u.displayAs ? db.users.find(x => x.id === u.displayAs && !x.displayAs) : null;
     return {
       id: u.id, name: t ? t.name : u.name, isAdmin: !!u.isAdmin,
+      kbRole: (db.kbAccess && db.kbAccess[u.id]) || null,
       invitedBy: u.invitedBy || 'root',   // pkg3-45: для раздела «Приглашенные» и дерева
       avatar: t ? (t.avatarRev || null) : (u.avatarRev || null),   // отпечаток: сама картинка скачивается через /api/avatar/:id
       status: u.status || null,           // короткий статус участника («на связи до шести»)
@@ -2008,6 +2009,11 @@ function createApi(store, opts = {}) {
         createdAt: Date.now(), lastSeen: Date.now(), activeAt: Date.now()
       };
       db.users.push(user);
+      // KB-UZNTECH starts private to the first project administrator; later
+      // access is granted explicitly through the existing admin panel.
+      db.kbAccess = db.kbAccess || {};
+      db.kbAdminId = user.id;
+      db.kbAccess[user.id] = 'admin';
       const token = newSession(user, req);
       save();
       return J(200, { token, user: publicUser(user), saltWrap: user.saltWrap, wrappedKeyByPass: user.wrappedKeyByPass, wrappedPriv: user.wrappedPriv });
@@ -2412,11 +2418,28 @@ function createApi(store, opts = {}) {
     if (!session) return E(401, 'Нужен вход');
     const me = session.user;
 
-    // KB-UZNTECH first slice: initial structure is served only to an authenticated
-    // SEGA-CHAT member. It is source data, not a CAD/document file; no upload,
-    // preview, cache, or user file is written to server storage by this route.
+    const kbRole = (db.kbAccess || {})[me.id] || null;
     if (pathname === '/api/kb/seed' && method === 'GET') {
-      return J(200, { rows: kbUzntechSeed });
+      if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
+      return J(200, { rows: kbUzntechSeed, role: kbRole });
+    }
+    if (pathname === '/api/kb/access' && (method === 'GET' || method === 'POST')) {
+      if (kbRole !== 'admin') return E(403, 'Управлять доступом к КБ может только администратор КБ');
+      if (method === 'GET') {
+        return J(200, { users: db.users.filter(u => !u.displayAs).map(u => ({ id: u.id, name: u.name, role: (db.kbAccess || {})[u.id] || '' })) });
+      }
+      const body = req.body || {}, targetId = String(body.userId || ''), role = String(body.role || '');
+      const target = db.users.find(u => u.id === targetId && !u.displayAs);
+      if (!target) return E(404, 'Участник не найден');
+      if (!['', 'reader', 'editor', 'admin'].includes(role)) return E(400, 'Неизвестная роль КБ');
+      const access = db.kbAccess || (db.kbAccess = {});
+      const nextAdmins = Object.entries(access).filter(([id, value]) => id !== targetId && value === 'admin').length + (role === 'admin' ? 1 : 0);
+      if (nextAdmins < 1) return E(400, 'В КБ должен остаться хотя бы один администратор');
+      if (role) access[targetId] = role; else delete access[targetId];
+      if (db.kbAdminId === targetId && role !== 'admin') db.kbAdminId = Object.entries(access).find(([, value]) => value === 'admin')?.[0] || null;
+      adminLogAdd(me.id, (role ? 'назначил роль КБ «' + role + '» участнику «' + target.name + '»' : 'отозвал доступ к КБ у участника «' + target.name + '»'));
+      save();
+      return J(200, { ok: true, user: { id: target.id, name: target.name, role: access[targetId] || '' } });
     }
 
     // --- pkg3-45: персональные приглашения (список, создание, отзыв) --------
@@ -5041,6 +5064,10 @@ function createApi(store, opts = {}) {
         if (!u) return E(404, 'Участник не найден');
         if (method === 'DELETE') {
           if (u.id === me.id) return E(400, 'Нельзя удалить самого себя');
+          if (db.kbAccess && db.kbAccess[id] === 'admin'
+            && Object.values(db.kbAccess).filter(role => role === 'admin').length <= 1) {
+            return E(400, 'Нельзя удалить последнего администратора КБ — сначала назначьте другого');
+          }
           // pkg3-59: стираем ВСЁ, что принадлежало участнику: связи «Приглашенные»,
           // запросы-согласия и его живые ссылки-приглашения (дерево помнит его
           // как родителя приглашённых — имя в дереве заменяется на «?»)
@@ -5048,6 +5075,8 @@ function createApi(store, opts = {}) {
           db.bondReqs = db.bondReqs.filter(r => r.from !== id && r.to !== id);
           db.invites = db.invites.filter(i => i.ownerId !== id);
           adminLogAdd(me.id, 'удалил участника «' + u.name + '» навсегда');
+          if (db.kbAccess) delete db.kbAccess[id];
+          if (db.kbAdminId === id) db.kbAdminId = Object.entries(db.kbAccess || {}).find(([, role]) => role === 'admin')?.[0] || null;
           db.users = db.users.filter(x => x.id !== id);
           store.dropUser(id);
           await store.loadSessions();

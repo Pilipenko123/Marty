@@ -174,7 +174,8 @@ function createYdbStore(opts = {}) {
     // записи — раньше они держались только в памяти экземпляра и терялись при
     // перезапуске функции (в файле связи восстанавливались из invitedBy, а вот
     // принятые запросы и нерешённые запросы исчезали бесследно)
-    b: db.bonds, q: db.bondReqs, x49: !!db.dmSaved49 });
+    b: db.bonds, q: db.bondReqs, x49: !!db.dmSaved49,
+    kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null });
 
   function takeSnapshot() {
     return {
@@ -263,6 +264,8 @@ function createYdbStore(opts = {}) {
     if (Array.isArray(core.bonds)) db.bonds = core.bonds;
     if (Array.isArray(core.bondReqs)) db.bondReqs = core.bondReqs;
     db.dmSaved49 = !!core.dmSaved49;
+    if (core.kbAccess && typeof core.kbAccess === 'object' && !Array.isArray(core.kbAccess)) db.kbAccess = core.kbAccess;
+    if (typeof core.kbAdminId === 'string') db.kbAdminId = core.kbAdminId;
     db.seq = num(m.seq);
     db.gen = num(m.gen);
     db.chg = num(m.chg);
@@ -513,7 +516,8 @@ function createYdbStore(opts = {}) {
       sets.push('#d = :d'); names['#d'] = 'd';
       values[':d'] = S(JSON.stringify({ version: db.version, createdAt: db.createdAt, room: db.room, serverSecret: db.serverSecret, upBytes: db.upBytes || 0,
         invites: db.invites, invitePolicy: db.invitePolicy, adminLog: db.adminLog, emergencyRegUntil: db.emergencyRegUntil || 0,
-        bonds: db.bonds, bondReqs: db.bondReqs, dmSaved49: !!db.dmSaved49 }));   // pkg3-49: связи, запросы и флаг переноса — в облако
+        bonds: db.bonds, bondReqs: db.bondReqs, dmSaved49: !!db.dmSaved49,
+        kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null }));   // KB-UZNTECH roles share the common YDB record
     }
     if (db.seq !== snap.seq) { adds.push('#seq :dseq'); names['#seq'] = 'seq'; values[':dseq'] = N(db.seq - snap.seq); }
     if (db.gen !== snap.gen) { adds.push('#gen :dgen'); names['#gen'] = 'gen'; values[':dgen'] = N(db.gen - snap.gen); }
