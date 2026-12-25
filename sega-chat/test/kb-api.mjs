@@ -238,6 +238,10 @@ try {
   assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'editor' } }, adminToken)).status, 200);
   assert.equal((await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, member.data.token)).status, 200, 'editors can run read-only diagnostic previews');
   assert.equal((await call('/api/kb/export?format=json', {}, member.data.token)).status, 200, 'editors can download the authorized full export');
+  const editorCsv = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + member.data.token } });
+  assert.equal(editorCsv.status, 200, 'editors can download the authorized spreadsheet export');
+  assert.equal(editorCsv.headers.get('cache-control'), 'no-store', 'editor CSV exports are not cached');
+  assert.deepEqual([...Buffer.from(await editorCsv.arrayBuffer()).subarray(0, 3)], [0xEF, 0xBB, 0xBF], 'editor CSV export retains its UTF-8 BOM');
   assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'reader' } }, adminToken)).status, 200);
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'new' } }, member.data.token)).status, 403, 'readers cannot change issue state');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: 'reader edit' } }, member.data.token)).status, 403, 'readers cannot change cards');
