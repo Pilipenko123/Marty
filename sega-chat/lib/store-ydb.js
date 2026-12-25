@@ -641,6 +641,24 @@ function createYdbStore(opts = {}) {
       if (!item) return null;
       return { group: num(item.g), sequence: num(item.s), groupIncrement: num(item.r) || 2 };
     },
+    /**
+     * Уникальная атомарная бронь ручного обозначения КБ. Это не счётчик:
+     * номер не вычисляется и запись сохраняется после создания карточки.
+     */
+    async claimKbDesignation(designation) {
+      const value = String(designation || '');
+      if (!/^ЦТНД\.672661\.\d{3}$/.test(value)) throw new Error('Недопустимый формат обозначения основного изделия');
+      const key = 'designation-' + crypto.createHash('sha256').update(value).digest('hex');
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S(key), designation: S(value), createdAt: N(Date.now()) }, {
+          ConditionExpression: 'attribute_not_exists(pk)'
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
     async setKbNumberState(type, expected, next) {
       if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
       const key = K('kbctl', 'counter-' + type);

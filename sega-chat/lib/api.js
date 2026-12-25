@@ -2624,6 +2624,11 @@ function createApi(store, opts = {}) {
           if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
         }
         if (body.parentItemIds !== undefined && (!Array.isArray(body.parentItemIds) || body.parentItemIds.length !== 0)) return E(400, 'Основное изделие должно быть корневой записью без родителей');
+        if (typeof store.claimKbDesignation === 'function') {
+          try {
+            if (!(await store.claimKbDesignation(designation))) return E(409, 'Это обозначение уже занято или запрашивается параллельно. Обновите реестр и повторите.');
+          } catch (error) { return E(409, error.message || 'Не удалось атомарно проверить уникальность обозначения'); }
+        }
         const now = Date.now(), id = 'kbitem-' + crypto.createHash('sha256').update(designation).digest('hex').slice(0, 32);
         const item = { id, designation, originalDesignation: designation, type: 'assembly', originalType: null,
           name, createdAt: now, filename: '', filenameFormula: null, driveUrl, sourceParent: '', notes,

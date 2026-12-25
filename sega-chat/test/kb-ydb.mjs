@@ -23,6 +23,13 @@ try {
   assert.deepEqual(await competing.getKbNumberState('detail'), { group: 1, sequence: 70, groupIncrement: 3 }, 'counter configuration persists across YDB store instances');
   const reconfigured = await competing.reserveKbNumber('detail', { group: 1, sequence: 40 }, 2);
   assert.equal(reconfigured.designation, 'ЦТНД.001.071', 'atomic generator follows admin-configured state and rollover');
+  const designationClaims = await Promise.all([
+    first.claimKbDesignation('ЦТНД.672661.901'), competing.claimKbDesignation('ЦТНД.672661.901')
+  ]);
+  assert.equal(designationClaims.filter(Boolean).length, 1, 'independent YDB instances cannot both claim the same manual designation');
+  assert.equal(await first.claimKbDesignation('ЦТНД.672661.901'), false, 'manual designation claim remains reserved after creation');
+  assert.equal(await first.claimKbDesignation('ЦТНД.672661.902'), true, 'another valid manual designation can be claimed independently');
+  await assert.rejects(first.claimKbDesignation('ЦТНД.672661.1'), /формат/, 'YDB reservation rejects malformed manual designation values');
   const db = await first.load();
   db.kbItems.push({ id: 'kbitem-a', designation: 'ЦТНД.001.001', name: 'Деталь', sourceRecord: { 'Номер': 'ЦТНД.001.001' } });
   db.kbUsages.push({ id: 'kbusage-a', childItemId: 'kbitem-a', parentItemId: 'kbitem-b' });
