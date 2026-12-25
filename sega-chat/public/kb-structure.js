@@ -40,7 +40,14 @@
         else { parentSet.add(parent); parents.push(parent); }
       }
       if (sourceId) seen.add(sourceId);
-      return { id, designation: sourceId, name, parent: rawParent, parents, duplicateParents };
+      const normalized = { id, designation: sourceId, name, parent: rawParent, parents, duplicateParents };
+      for (const field of ['type', 'originalType', 'createdAt', 'filename', 'filenameFormula', 'driveUrl', 'notes', 'status', 'sourceRow', 'sourceParent']) {
+        if (Object.prototype.hasOwnProperty.call(row, field)) {
+          const value = row[field];
+          normalized[field] = field === 'sourceRow' ? (Number(value) || null) : (value == null ? '' : String(value).slice(0, field === 'notes' ? 10000 : 4096));
+        }
+      }
+      return normalized;
     });
   }
   function buildStructureTree(input) {
@@ -72,8 +79,10 @@
     const legacyIds = new Set([...nodes.values()].filter(x => /^ЛЭУТ(?:\.|$)/i.test(x.designation)).map(x => x.id));
     for (const item of nodes.values()) {
       const parentValue = item.parent.trim();
-      if (parentValue.toLocaleLowerCase('ru') === 'нет') {
-        addError('temporary-parent', item, parentValue, 'Не указана корректная родительская сборка / временная запись');
+      if (item.status === 'temporary' || parentValue.toLocaleLowerCase('ru') === 'нет') {
+        if (!errors.some(error => error.type === 'temporary-parent' && error.itemId === item.id)) {
+          addError('temporary-parent', item, parentValue || 'нет', 'Не указана корректная родительская сборка / временная запись');
+        }
         continue;
       }
       let hasValidParent = false;
@@ -99,8 +108,8 @@
         parentEdges++;
       }
       // Any malformed/unknown parent makes this a data error, not a valid root.
-      if (!parentValue && item.designation && !legacyIds.has(item.id)) roots.push(item);
-      else if (!hasValidParent && !item.parents.length && item.designation && !legacyIds.has(item.id)) roots.push(item);
+      if (!parentValue && item.designation && !legacyIds.has(item.id) && item.status !== 'needs-review') roots.push(item);
+      else if (!hasValidParent && !item.parents.length && item.designation && !legacyIds.has(item.id) && item.status !== 'needs-review') roots.push(item);
     }
 
     const colors = new Map(), stack = [], cyclic = new Set();

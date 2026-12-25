@@ -25,7 +25,7 @@ const musstream = require('./musstream.js');   // pkg3-101: запасной п�
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
-const { previewWorkbookImport } = require('./kb-import'); // KB-UZNTECH: validated, non-mutating workbook import preview
+const { previewWorkbookImport, buildImportBundle } = require('./kb-import'); // KB-UZNTECH: workbook dry-run and normalized import bundle
 
 const MB = 1024 * 1024;
 
@@ -36,6 +36,7 @@ const BACKUP_DL_MAX = 3.2 * MB;
 
 function createApi(store, opts = {}) {
   const qwenService = opts.qwen || qwenApi.createQwenService();
+  let kbImportApplying = false;
   const STORAGE_LIMIT = Number(opts.storageLimit || process.env.STORAGE_LIMIT || 250 * MB);
   // pkg3-141: 30 дней вместо 60. Украденная сессия не должна жить два месяца,
   // а человек, который заходит раз в отпуск, всё равно продлевает её входом.
@@ -2422,18 +2423,86 @@ function createApi(store, opts = {}) {
     const kbRole = (db.kbAccess || {})[me.id] || null;
     if (pathname === '/api/kb/seed' && method === 'GET') {
       if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
-      return J(200, { rows: kbUzntechSeed, role: kbRole });
+      const hasImportedRows = !!(db.kbItems && db.kbItems.length);
+      const importedItemById = new Map((db.kbItems || []).map(item => [item.id, item]));
+      const parentsByChild = new Map();
+      for (const usage of db.kbUsages || []) {
+        const parent = importedItemById.get(usage.parentItemId);
+        if (!parent) continue;
+        const list = parentsByChild.get(usage.childItemId) || [];
+        list.push(parent.designation);
+        parentsByChild.set(usage.childItemId, list);
+      }
+      const rows = hasImportedRows ? db.kbItems.map(item => ({
+        id: item.id, designation: item.designation, name: item.name,
+        parent: (parentsByChild.get(item.id) || []).join(', '), type: item.type,
+        createdAt: item.createdAt, filename: item.filename, filenameFormula: item.filenameFormula,
+        driveUrl: item.driveUrl || '', notes: item.notes, status: item.status
+      })) : kbUzntechSeed;
+      const issues = hasImportedRows ? (db.kbIssues || []).map(issue => ({
+        itemId: issue.itemId, designation: issue.designation, type: issue.type,
+        value: issue.value, text: issue.description, status: issue.status, sourceRow: issue.sourceRow
+      })) : [];
+      return J(200, { rows, issues, role: kbRole, dataVersion: db.kbImportState && db.kbImportState.sourceHash || 'seed-v1',
+        migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started',
+        legacyCount: db.kbImportState && db.kbImportState.legacyCount || (db.kbLegacyMap || []).filter(row => row.migrationStatus !== 'migrated').length });
     }
     if (pathname === '/api/kb/import/preview' && method === 'POST') {
       if (kbRole !== 'admin') return E(403, 'Предварительный импорт доступен только администратору КБ');
       try {
         const workbook = (req.body || {}).workbook;
         if (!workbook) return E(400, 'Передайте JSON-книгу в поле workbook');
-        const preview = previewWorkbookImport(workbook, kbUzntechSeed);
+        const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
         delete preview.rows; // do not echo the whole source file back through the serverless response
         return J(200, { preview, applied: false });
       } catch (error) {
         return E(400, error.message || 'Не удалось проверить JSON-книгу');
+      }
+    }
+    if (pathname === '/api/kb/import/apply' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Импорт в КБ доступен только администратору КБ');
+      try {
+        const body = req.body || {}, workbook = body.workbook;
+        if (!workbook || !body.confirm || !body.sourceHash) return E(400, 'Для импорта нужны JSON-книга и отдельное подтверждение администратора');
+        const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
+        if (String(body.sourceHash) !== preview.sourceHash) return E(409, 'Книга изменилась после предварительной проверки. Запустите проверку ещё раз.');
+        if (db.kbImportState && db.kbImportState.status === 'applied' && db.kbImportState.sourceHash === preview.sourceHash) {
+          return J(200, { ok: true, alreadyApplied: true, importState: db.kbImportState });
+        }
+        const bundle = buildImportBundle(preview, me.id);
+        const expectedItemIds = new Set(bundle.items.map(item => item.id));
+        const existingItems = db.kbItems || [];
+        if (existingItems.some(item => item.importHash !== preview.sourceHash || !expectedItemIds.has(item.id))) {
+          return E(409, 'В КБ уже есть записи из другой операции импорта. Данные не изменены.');
+        }
+        if (store.name === 'ydb') {
+          if (typeof store.reserveKbImport !== 'function' || !await store.reserveKbImport(preview.sourceHash)) {
+            return E(409, 'Импорт уже выполняется в другом экземпляре сервера. Повторите после завершения проверки.');
+          }
+        } else {
+          if (kbImportApplying) return E(409, 'Импорт уже выполняется. Повторите после его завершения.');
+          kbImportApplying = true;
+        }
+        const mergeById = (existing, incoming) => {
+          const result = new Map((existing || []).map(row => [row.id, row]));
+          for (const row of incoming || []) if (!result.has(row.id)) result.set(row.id, row);
+          return [...result.values()];
+        };
+        try {
+          db.kbItems = mergeById(existingItems, bundle.items);
+          db.kbUsages = mergeById(db.kbUsages, bundle.usages);
+          db.kbIssues = mergeById(db.kbIssues, bundle.issues);
+          db.kbAudit = mergeById(db.kbAudit, bundle.audit).slice(-5000);
+          db.kbLegacyMap = mergeById(db.kbLegacyMap, bundle.mappings);
+          db.kbCounters = Object.assign({}, db.kbCounters || {}, bundle.counters, { groupIncrement: preview.rollover.groupIncrement });
+          db.kbImportState = bundle.importState;
+          save();
+          return J(200, { ok: true, alreadyApplied: false, importState: db.kbImportState, summary: preview.summary });
+        } finally {
+          if (store.name !== 'ydb') kbImportApplying = false;
+        }
+      } catch (error) {
+        return E(400, error.message || 'Не удалось применить импорт');
       }
     }
     if (pathname === '/api/kb/access' && (method === 'GET' || method === 'POST')) {

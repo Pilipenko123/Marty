@@ -6,7 +6,7 @@
 
 const crypto = require('crypto');
 
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 function emptyDb() {
   return {
@@ -33,6 +33,13 @@ function emptyDb() {
     adminLog: [],   // pkg3-45: журнал администратора { at, by, what }
     kbAccess: {},   // KB-UZNTECH: userId -> admin|editor|reader (separate from messenger admin)
     kbAdminId: null, // KB-UZNTECH: initial owner, migrates to the first existing messenger admin
+    kbItems: [],    // normalized KB document cards; raw workbook values remain in each sourceRecord
+    kbUsages: [],   // normalized, unique child->assembly edges
+    kbCounters: { detail: null, assembly: null, groupIncrement: 2 },
+    kbAudit: [],
+    kbIssues: [],
+    kbLegacyMap: [],
+    kbImportState: { status: 'empty', sourceHash: null, importedAt: null, importedBy: null, sourceFile: null },
     emergencyRegUntil: 0,  // pkg3-45: до какого момента открыта аварийная регистрация по кодовой фразе
     archives: [],   // { file, createdAt, count, bytes, chat }
     seq: 0,
@@ -77,6 +84,14 @@ function migrate(db) {
   if (!Array.isArray(db.changes)) db.changes = [];
   if (!Array.isArray(db.backups)) db.backups = [];
   if (!db.kbAccess || typeof db.kbAccess !== 'object' || Array.isArray(db.kbAccess)) db.kbAccess = {};
+  if (!Array.isArray(db.kbItems)) db.kbItems = [];
+  if (!Array.isArray(db.kbUsages)) db.kbUsages = [];
+  if (!Array.isArray(db.kbAudit)) db.kbAudit = [];
+  if (!Array.isArray(db.kbIssues)) db.kbIssues = [];
+  if (!Array.isArray(db.kbLegacyMap)) db.kbLegacyMap = [];
+  if (!db.kbCounters || typeof db.kbCounters !== 'object' || Array.isArray(db.kbCounters)) db.kbCounters = { detail: null, assembly: null, groupIncrement: 2 };
+  if (!Number.isInteger(db.kbCounters.groupIncrement) || db.kbCounters.groupIncrement < 1 || db.kbCounters.groupIncrement > 99) db.kbCounters.groupIncrement = 2;
+  if (!db.kbImportState || typeof db.kbImportState !== 'object' || Array.isArray(db.kbImportState)) db.kbImportState = { status: 'empty', sourceHash: null, importedAt: null, importedBy: null, sourceFile: null };
   if (!db.users.some(u => u.id === db.kbAdminId)) db.kbAdminId = (db.users.find(u => u.isAdmin) || {}).id || null;
   for (const [uid, role] of Object.entries(db.kbAccess)) {
     if (!db.users.some(u => u.id === uid) || !['admin', 'editor', 'reader'].includes(role)) delete db.kbAccess[uid];

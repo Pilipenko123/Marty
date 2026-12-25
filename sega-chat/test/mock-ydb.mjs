@@ -43,7 +43,11 @@ export function startMock(opts = {}) {
 
   function condOk(expr, item, p) {
     if (!expr) return true;
-    const m = /^attribute_(not_)?exists\((\w+)\)$/.exec(expr.trim());
+    const text = expr.trim();
+    if (text === 'attribute_not_exists(pk) OR #exp < :now') {
+      return !item || Number(item.expires && item.expires.N) < Number(val(p, ':now') && val(p, ':now').N);
+    }
+    const m = /^attribute_(not_)?exists\((\w+)\)$/.exec(text);
     if (!m) throw new Error('заглушка не понимает условие: ' + expr);
     const has = !!item && item[m[2]] !== undefined;
     return m[1] ? !has : has;

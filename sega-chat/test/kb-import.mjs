@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
 const fixture = require('./fixtures/Generator_app.json');
-const { previewWorkbookImport } = require('../lib/kb-import.js');
+const { previewWorkbookImport, buildImportBundle } = require('../lib/kb-import.js');
 
 const preview = previewWorkbookImport(fixture, require('../lib/kb-uzntech-seed.json'));
 assert.equal(preview.summary.rows, 141);
@@ -37,5 +37,18 @@ const collisionPreview = previewWorkbookImport(collisionBook, []);
 assert.equal(collisionPreview.legacyMappings[0].status, 'conflict', 'prefix substitution collision blocks a migration candidate');
 assert.equal(collisionPreview.legacyMappings[0].conflictingSourceRows[0], 144);
 assert.equal(collisionPreview.applied, undefined, 'preview helper never applies source changes');
+
+const bundle = buildImportBundle(preview, 'kb-admin', 1234);
+assert.equal(bundle.items.length, 141);
+assert.equal(bundle.usages.length, 233, 'normalized usage graph omits the duplicated and self-referential edges');
+assert.equal(bundle.issues.length, preview.structureErrors.length);
+assert.equal(bundle.mappings.length, 3);
+assert.equal(bundle.mappings[0].migrationStatus, 'pending', 'import does not silently apply designation migration');
+assert.equal(bundle.importState.migrationStatus, 'pending');
+assert.equal(bundle.counters.detail.prefix, 'ЦТНД.');
+assert.equal(bundle.counters.detail.groupIncrement, 2);
+assert.equal(bundle.items.find(row => row.designation === 'ЛЭУТ.002.081').sourceRecord['Применяемость'], 'нет');
+assert.ok(bundle.audit.some(row => row.action === 'import-rejected-self-usage'));
+assert.ok(bundle.audit.some(row => row.action === 'import-deduplicated-usage'));
 assert.throws(() => previewWorkbookImport({ sheets: [] }), /STORY/);
 console.log('kb-import: complete workbook dry-run, migration candidates, field retention, and conflict detection passed');

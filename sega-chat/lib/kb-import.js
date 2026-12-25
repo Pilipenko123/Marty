@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { buildStructureTree } = require('../public/kb-structure.js');
 
 const MAX_ROWS = 100000;
@@ -132,7 +133,9 @@ function previewWorkbookImport(workbook, currentRows = []) {
     }
   }
   const formulas = imported.filter(row => row.filenameFormula).length;
+  const sourceHash = crypto.createHash('sha256').update(JSON.stringify(workbook)).digest('hex');
   return {
+    sourceHash,
     source: { file: text(workbook.source_file), format: text(workbook.format) },
     summary: {
       rows: imported.length,
@@ -162,4 +165,123 @@ function previewWorkbookImport(workbook, currentRows = []) {
   };
 }
 
-module.exports = { previewWorkbookImport };
+function stableId(prefix, value) {
+  return prefix + '-' + crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 32);
+}
+
+function buildImportBundle(preview, userId, now = Date.now()) {
+  if (!preview || !Array.isArray(preview.rows)) throw new Error('Нет проверенных строк для импорта');
+  if (preview.duplicates && preview.duplicates.length) throw new Error('Импорт остановлен: есть дублирующиеся обозначения');
+  if ((preview.legacyMappings || []).some(row => row.status !== 'ready')) throw new Error('Импорт остановлен: найдены конфликты обозначений миграции');
+  if ((preview.counters || []).some(row => row.error || row.nextIdentifierConflict)) throw new Error('Импорт остановлен: параметры генератора некорректны или следующий номер занят');
+
+  const unresolvedParentIds = new Set((preview.structureErrors || [])
+    .filter(error => error.type === 'missing-parent' || error.type === 'cycle')
+    .map(error => error.designation));
+  const items = preview.rows.map(row => ({
+    id: stableId('kbitem', row.designation || row.sourceRow),
+    designation: row.designation,
+    type: row.type,
+    originalType: row.originalType,
+    name: row.name,
+    createdAt: row.createdAt,
+    filename: row.filename,
+    filenameFormula: row.filenameFormula,
+    driveUrl: '',
+    sourceParent: row.parent,
+    notes: row.notes,
+    status: unresolvedParentIds.has(row.designation) && row.status !== 'temporary' ? 'needs-review' : row.status,
+    sourceRow: row.sourceRow,
+    sourceRecord: row.sourceRecord,
+    importHash: preview.sourceHash,
+    importedAt: now,
+    createdBy: userId,
+    updatedAt: now,
+    updatedBy: userId
+  }));
+  const itemByDesignation = new Map(items.map(item => [item.designation, item]));
+  const cycleDesignations = new Set((preview.structureErrors || []).filter(error => error.type === 'cycle').map(error => error.designation));
+  const usages = [], issues = (preview.structureErrors || []).map(error => {
+    const item = itemByDesignation.get(error.designation);
+    return {
+      id: stableId('kbissue', [error.type, item && item.id || error.itemId, error.value].join('\u0000')),
+      itemId: item && item.id || null, designation: error.designation || '',
+      type: error.type, value: error.value || '', description: error.text,
+      status: 'new', detectedAt: now, sourceRow: item && item.sourceRow || null, importHash: preview.sourceHash
+    };
+  });
+  const audit = [];
+  const addAudit = (action, item, oldValue, details) => audit.push({
+    id: stableId('kbaudit', [preview.sourceHash, action, item && item.id || '', oldValue || ''].join('\u0000')),
+    at: now, by: userId, action, itemId: item && item.id || null,
+    designation: item && item.designation || '', oldValue: oldValue || '', details: details || {}, importHash: preview.sourceHash
+  });
+
+  for (const row of preview.rows) {
+    const child = itemByDesignation.get(row.designation);
+    const seenParents = new Set();
+    const rawParents = row.parent.split(',').map(value => value.trim()).filter(Boolean);
+    for (const parentDesignation of rawParents) {
+      if (parentDesignation.toLocaleLowerCase('ru') === 'нет') continue;
+      if (seenParents.has(parentDesignation)) {
+        addAudit('import-deduplicated-usage', child, parentDesignation, { sourceRow: row.sourceRow, reason: 'exact duplicate parent edge' });
+        continue;
+      }
+      seenParents.add(parentDesignation);
+      if (parentDesignation === row.designation) {
+        addAudit('import-rejected-self-usage', child, parentDesignation, { sourceRow: row.sourceRow });
+        continue;
+      }
+      const parent = itemByDesignation.get(parentDesignation);
+      if (!parent) continue; // sourceParent remains intact; the issue is persisted for correction
+      if (parent.type === 'detail') {
+        child.status = 'needs-review';
+        issues.push({
+          id: stableId('kbissue', ['parent-not-assembly', child.id, parent.id].join('\u0000')),
+          itemId: child.id, designation: child.designation, type: 'parent-not-assembly', value: parentDesignation,
+          description: 'Родитель имеет тип «Деталь», а не сборочную единицу', status: 'new', detectedAt: now, sourceRow: row.sourceRow, importHash: preview.sourceHash
+        });
+        continue;
+      }
+      if (cycleDesignations.has(row.designation) || cycleDesignations.has(parentDesignation)) continue;
+      const id = stableId('kbusage', child.id + '\u0000' + parent.id);
+      usages.push({ id, childItemId: child.id, parentItemId: parent.id, createdAt: now, createdBy: userId, importHash: preview.sourceHash });
+    }
+  }
+
+  const counters = {};
+  for (const counter of preview.counters) {
+    const key = counter.objectType;
+    // These are the observed workbook counters with the approved CTND prefix;
+    // rollover remains a configurable +2 setting, not a hard-coded VBA behavior.
+    counters[key] = {
+      prefix: 'ЦТНД.', group: counter.group, sequence: counter.sequence,
+      groupIncrement: preview.rollover.groupIncrement, configurable: true,
+      updatedAt: now, updatedBy: userId
+    };
+  }
+  const mappings = (preview.legacyMappings || []).map(row => ({
+    id: stableId('kbmap', row.oldIdentifier),
+    oldIdentifier: row.oldIdentifier, newIdentifier: row.newIdentifier,
+    migrationStatus: 'pending', notes: 'Правило владельца: заменить префикс ЛЭУТ. на ЦТНД., сохранив остаток обозначения.',
+    createdAt: now, createdBy: userId, migratedAt: null, migratedBy: null, importHash: preview.sourceHash
+  }));
+  addAudit('workbook-import', null, '', {
+    sourceHash: preview.sourceHash, sourceFile: preview.source && preview.source.file || '',
+    rows: items.length, usages: usages.length, issues: issues.length,
+    prefixMappingsPrepared: mappings.length
+  });
+  return {
+    items, usages, issues, audit, mappings,
+    counters,
+    importState: {
+      status: 'applied', sourceHash: preview.sourceHash,
+      importedAt: now, importedBy: userId,
+      sourceFile: preview.source && preview.source.file || '',
+      rowCount: items.length, issueCount: issues.length,
+      migrationStatus: mappings.length ? 'pending' : 'not-needed', legacyCount: mappings.length
+    }
+  };
+}
+
+module.exports = { previewWorkbookImport, buildImportBundle };

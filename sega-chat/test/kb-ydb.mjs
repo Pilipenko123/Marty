@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { startMock } from './mock-ydb.mjs';
+const require = createRequire(import.meta.url);
+const { createYdbStore } = require('../lib/store-ydb.js');
+
+const mock = await startMock();
+const options = { endpoint: mock.endpoint, accessKeyId: mock.accessKeyId, secretAccessKey: mock.secretAccessKey, table: 'kb_store_test', presenceEvery: 0 };
+try {
+  const first = createYdbStore(options);
+  await first.open();
+  assert.equal(await first.reserveKbImport('hash-a', 5000), true, 'first YDB import instance obtains the lock');
+  const competing = createYdbStore(options);
+  await competing.open();
+  assert.equal(await competing.reserveKbImport('hash-b', 5000), false, 'different import cannot race against the active lock');
+  const db = await first.load();
+  db.kbItems.push({ id: 'kbitem-a', designation: 'ЦТНД.001.001', name: 'Деталь', sourceRecord: { 'Номер': 'ЦТНД.001.001' } });
+  db.kbUsages.push({ id: 'kbusage-a', childItemId: 'kbitem-a', parentItemId: 'kbitem-b' });
+  db.kbIssues.push({ id: 'kbissue-a', type: 'empty-name', status: 'new' });
+  db.kbAudit.push({ id: 'kbaudit-a', action: 'import' });
+  db.kbLegacyMap.push({ id: 'kbmap-a', oldIdentifier: 'ЛЭУТ.001.001', newIdentifier: 'ЦТНД.001.001', migrationStatus: 'pending' });
+  db.kbCounters.detail = { prefix: 'ЦТНД.', group: 1, sequence: 4, groupIncrement: 2 };
+  db.kbImportState = { status: 'applied', sourceHash: 'test-hash', importedAt: 10, importedBy: 'admin' };
+  await first.flush(db);
+
+  const second = createYdbStore(options);
+  await second.open();
+  const loaded = await second.load();
+  assert.deepEqual(loaded.kbItems, db.kbItems);
+  assert.deepEqual(loaded.kbUsages, db.kbUsages);
+  assert.deepEqual(loaded.kbIssues, db.kbIssues);
+  assert.deepEqual(loaded.kbAudit, db.kbAudit);
+  assert.deepEqual(loaded.kbLegacyMap, db.kbLegacyMap);
+  assert.deepEqual(loaded.kbCounters, db.kbCounters);
+  assert.deepEqual(loaded.kbImportState, db.kbImportState);
+  console.log('kb-ydb: KB cards, usages, audit, issues, legacy map, and settings survive cold start');
+} finally {
+  await mock.close();
+}
