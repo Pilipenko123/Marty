@@ -160,6 +160,12 @@ try {
   const csvAfterEdit = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + adminToken } });
   const csvAfterEditText = await csvAfterEdit.text();
   assert.ok(csvAfterEditText.includes("' =HYPERLINK("), 'CSV prefixes formula-like user text to prevent spreadsheet formula injection');
+  await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: '\t=1+1' } }, adminToken);
+  const csvTabFormula = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + adminToken } });
+  assert.ok((await csvTabFormula.text()).includes("'\t=1+1"), 'CSV neutralizes formulas preceded by a tab');
+  await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: '\uFEFF=1+1' } }, adminToken);
+  const csvBomFormula = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + adminToken } });
+  assert.ok((await csvBomFormula.text()).includes("'\uFEFF=1+1"), 'CSV neutralizes formulas preceded by a Unicode BOM');
   const refreshedSeed = await call('/api/kb/seed', {}, adminToken);
   assert.notEqual(refreshedSeed.data.dataVersion, postImportSeed.data.dataVersion, 'server edit increments the structure revision so browser caches can refresh');
   assert.equal((await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: diagnosticsPreview.data.preview.sourceHash, confirm: true } }, adminToken)).status, 409, 'diagnostic apply rejects a preview made stale by intervening registry edits');
