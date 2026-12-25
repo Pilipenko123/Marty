@@ -90,8 +90,14 @@ try {
   assert.equal(jsonExport.format, 'kb-uzntech-backup');
   assert.equal(jsonExport.version, 1);
   assert.deepEqual(jsonExport.data.kbItems, importedDb.kbItems, 'JSON backup preserves original source records');
+  assert.deepEqual(jsonExport.data.kbUsages, importedDb.kbUsages);
+  assert.deepEqual(jsonExport.data.kbIssues, importedDb.kbIssues);
+  assert.deepEqual(jsonExport.data.kbAudit, importedDb.kbAudit);
+  assert.deepEqual(jsonExport.data.kbCounters, importedDb.kbCounters);
   assert.deepEqual(jsonExport.data.kbLegacyMap, importedDb.kbLegacyMap);
+  assert.deepEqual(jsonExport.data.kbImportState, importedDb.kbImportState);
   assert.equal(jsonExport.data.kbAccess[setup.data.user.id], 'admin', 'backup includes the KB role assignment but not user credentials');
+  assert.equal('users' in jsonExport.data, false, 'backup does not expose SEGA-CHAT credentials or user records');
   const csvExportResponse = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + adminToken } });
   assert.equal(csvExportResponse.status, 200, 'admin can download the spreadsheet-friendly CSV');
   assert.match(csvExportResponse.headers.get('content-type') || '', new RegExp('^text/csv; charset=utf-8', 'i'));

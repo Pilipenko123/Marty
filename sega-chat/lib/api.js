@@ -2480,7 +2480,7 @@ function createApi(store, opts = {}) {
         }
         const cell = value => {
           let text = value == null ? '' : String(value);
-          if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+          if (/^[\s\uFEFF]*[=+@-]/.test(text)) text = "'" + text;
           return '"' + text.replace(/"/g, '""') + '"';
         };
         const date = value => {
