@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
+const { window } = dom;
+const requests = [];
+let role = 'admin';
+let migrationStatus = 'not-started';
+let migrationApplied = false;
+let migrationVerified = false;
+const currentCounters = [
+  { type: 'detail', configured: true, group: 1, sequence: 41, groupIncrement: 2, nextIdentifier: 'ЦТНД.001.042', controlPresent: false,
+    metadata: { group: 1, sequence: 41, groupIncrement: 2 } },
+  { type: 'assembly', configured: false }
+];
+window.SEGA_KB_GET_ROLE = () => role;
+window.SEGA_KB_GET_UID = () => 'ui-test-admin';
+window.SEGA_KB_GET_USAGE = () => ({ percent: 5, bytes: 5120, limit: 100000 });
+window.confirm = () => true;
+window.SEGA_KB_API = async (route, options = {}) => {
+  requests.push({ route, options });
+  if (route === '/api/kb/seed') return { role, dataVersion: 'ui-test-v1', rows: [{ designation: 'ЦТНД.672661.001', name: 'Тестовое изделие', parent: '' }], issues: [] };
+  if (route === '/api/kb/counters' && !options.method) return { counters: currentCounters };
+  if (route === '/api/kb/counters' && options.method === 'POST') return { nextIdentifier: 'ЦТНД.001.052' };
+  if (route === '/api/kb/migration/preview') return { migrationStatus, preview: {
+    sourceHash: 'migration-hash', canApply: !migrationApplied, activeLegacyCount: migrationApplied ? 0 : 1,
+    relationCount: 1, candidates: migrationApplied ? [] : [{ oldIdentifier: 'ЛЭУТ.001.001', newIdentifier: 'ЦТНД.001.001', status: 'ready', sourceRow: 2 }],
+    collisions: [], parentReferences: [], textReferences: migrationApplied ? [] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }],
+    residualTextReferences: migrationApplied ? [{ designation: 'ЦТНД.001.001', field: 'notes', value: 'legacy note' }] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }]
+  } };
+  if (route === '/api/kb/migration/apply' && options.method === 'POST') { migrationApplied = true; migrationStatus = 'applied-needs-verification'; return { changes: [{}], migrationStatus }; }
+  if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified-with-text-references'; return { migrationStatus }; }
+  if (route === '/api/kb/items') return { persisted: true, items: [], role, issues: [] };
+  throw new Error('Unexpected UI API request: ' + route + ' ' + (options.method || 'GET'));
+};
+window.eval(fs.readFileSync(path.join(ROOT, 'public/kb-structure.js'), 'utf8'));
+window.eval(fs.readFileSync(path.join(ROOT, 'public/kb-viewer.js'), 'utf8'));
+await new Promise(resolve => window.document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+const pause = () => new Promise(resolve => setTimeout(resolve, 0));
+try {
+  window.document.getElementById('btn-kb-open').click();
+  await pause(); await pause();
+  assert.equal(window.document.getElementById('kb-workspace').classList.contains('hidden'), false, 'authorized user can open the KB workspace');
+  const countersTab = window.document.querySelector('[data-kb-view="counters"]');
+  assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
+  countersTab.click();
+  await pause(); await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /Счётчики генератора/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /ЦТНД\.001\.042/);
+  assert.equal(window.document.getElementById('kb-counter-group-detail').value, '1');
+  assert.equal(window.document.getElementById('kb-counter-sequence-detail').value, '41');
+  assert.equal(window.document.getElementById('kb-counter-rollover-detail').value, '2');
+  window.document.querySelector('[data-kb-counter-save="detail"]').click();
+  await pause(); await pause();
+  const update = requests.find(row => row.route === '/api/kb/counters' && row.options.method === 'POST');
+  assert.ok(update, 'counter form submits the admin update through the authenticated API client');
+  assert.deepEqual(JSON.parse(JSON.stringify(update.options.body.expected)), { group: 1, sequence: 41, groupIncrement: 2, controlPresent: false }, 'UI submits the version it displayed for server-side CAS protection');
+  assert.equal(window.document.getElementById('kb-status').textContent, 'Настройки сохранены. Следующий номер: ЦТНД.001.052.');
+
+  window.document.getElementById('kb-migration-trigger').click();
+  await pause(); await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /ЛЭУТ\.001\.001/);
+  assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview asks for explicit acknowledgment of residual text');
+  window.document.querySelector('[data-kb-migration-apply]').click();
+  await pause();
+  assert.match(window.document.getElementById('kb-status').textContent, /подтвердите сохранение/);
+  assert.equal(requests.some(row => row.route === '/api/kb/migration/apply'), false, 'UI does not apply migration before the residual-text acknowledgment');
+  window.document.getElementById('kb-migration-ack').checked = true;
+  window.document.querySelector('[data-kb-migration-apply]').click();
+  await pause(); await pause(); await pause();
+  const migrationRequest = requests.find(row => row.route === '/api/kb/migration/apply');
+  assert.ok(migrationRequest, 'explicit confirmation submits the migration preview hash');
+  assert.equal(migrationRequest.options.body.sourceHash, 'migration-hash');
+  assert.equal(migrationRequest.options.body.acknowledgeTextReferences, true);
+  assert.equal(window.document.querySelector('[data-kb-migration-verify]') !== null, true, 'apply state exposes a separate verification action');
+  window.document.getElementById('kb-migration-ack').checked = true;
+  window.document.querySelector('[data-kb-migration-verify]').click();
+  await pause(); await pause(); await pause();
+  assert.equal(migrationVerified, true, 'separate verification action calls the verify API');
+  assert.match(window.document.getElementById('kb-tree').textContent, /Повторная проверка подтверждена/);
+
+  role = 'reader';
+  window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
+  assert.equal(countersTab.classList.contains('hidden'), true, 'counter settings tab is hidden after role downgrade');
+  console.log('kb-viewer-ui: counter settings, admin-only migration acknowledgment/apply/verify, and reader gating passed');
+} finally {
+  dom.window.close();
+}
