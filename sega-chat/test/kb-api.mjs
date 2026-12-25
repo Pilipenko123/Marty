@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const { emptyDb, migrate } = require('../lib/model.js');
+const workbookFixture = require('./fixtures/Generator_app.json');
 const oldDb = emptyDb(); oldDb.users.push({ id: 'existing-owner', isAdmin: true }); delete oldDb.kbAccess; delete oldDb.kbAdminId; migrate(oldDb);
 assert.equal(oldDb.kbAccess['existing-owner'], 'admin', 'legacy database seeds KB access to its first existing project admin');
 const hex = n => crypto.randomBytes(n).toString('hex');
@@ -44,6 +45,22 @@ try {
   assert.equal(seed.data.role, 'admin', 'first project administrator is the initial KB administrator');
   assert.equal(seed.data.rows.length, 141);
   assert.equal(seed.data.rows[0].id, 'ЦТНД.672661.013');
+  const beforePreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
+  const importPreview = await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, adminToken);
+  const afterPreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
+  assert.equal(afterPreview, beforePreview, 'dry-run endpoint does not write to the database');
+  assert.equal(importPreview.status, 200, 'KB admin can request a non-mutating workbook import preview');
+  assert.equal(importPreview.data.applied, false, 'preview does not apply or alter imported data');
+  assert.equal(importPreview.data.preview.summary.rows, 141, 'preview reads all STORY rows from the full workbook JSON');
+  assert.equal(importPreview.data.preview.summary.filenameFormulas, 64, 'preview preserves formula-derived file names');
+  assert.equal('rows' in importPreview.data.preview, false, 'serverless preview does not echo the full workbook payload');
+  assert.deepEqual(importPreview.data.preview.legacyMappings.map(x => [x.oldIdentifier, x.newIdentifier, x.status]), [
+    ['ЛЭУТ.002.081', 'ЦТНД.002.081', 'ready'],
+    ['ЛЭУТ.002.082 ГЧ', 'ЦТНД.002.082 ГЧ', 'ready'],
+    ['ЛЭУТ.002.083 ГЧ', 'ЦТНД.002.083 ГЧ', 'ready']
+  ], 'prefix migration candidates preserve each suffix and are collision-checked');
+  assert.deepEqual(importPreview.data.preview.counters.map(x => x.nextIdentifier), ['ЦТНД.001.041', 'ЦТНД.002.084']);
+  assert.equal((await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, 'not-a-token')).status, 401);
 
   const opened = await call('/api/admin/emergency-reg', { method: 'POST', body: { open: true } }, adminToken);
   assert.equal(opened.status, 200, 'existing emergency registration flow opens for test member');
@@ -57,6 +74,7 @@ try {
   const readerSeed = await call('/api/kb/seed', {}, member.data.token);
   assert.equal(readerSeed.status, 200);
   assert.equal(readerSeed.data.role, 'reader');
+  assert.equal((await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, member.data.token)).status, 403, 'reader cannot run the administrator-only import preview');
   const syncReader = await call('/api/sync?since=0&rsince=0&cchg=0', {}, member.data.token);
   assert.equal(syncReader.data.me.kbRole, 'reader', 'the existing sync sends the KB role to the client');
   assert.equal((await call('/api/kb/access', {}, member.data.token)).status, 403, 'reader cannot manage KB access');

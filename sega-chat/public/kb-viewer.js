@@ -151,6 +151,7 @@
     document.body.classList.add('kb-open');
     updateUsage(window.SEGA_KB_GET_USAGE && window.SEGA_KB_GET_USAGE());
     $('kb-access-open').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
+    $('kb-import-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     state.role = window.SEGA_KB_GET_ROLE();
     $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
     try {
@@ -158,6 +159,7 @@
       const payload = await window.SEGA_KB_API('/api/kb/seed');
       state.role = payload.role;
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
       if (!state.tree && !loadSaved()) {
         const rows = KBStructure.normalizeStructureRows(payload.rows);
         useRecords(rows);
@@ -176,10 +178,31 @@
     setTimeout(() => $('kb-search').focus(), 40);
   }
   function close() { $('kb-workspace').classList.add('hidden'); $('kb-access-dialog').classList.add('hidden'); document.body.classList.remove('kb-open'); }
+  function showImportPreview(preview) {
+    const s = preview.summary || {};
+    const typeLabels = { detail: 'Детали', assembly: 'Сборочные единицы', 'unknown/legacy': 'Тип не указан / legacy' };
+    const types = Object.entries(s.types || {}).map(([type, count]) => '<li>' + esc(typeLabels[type] || type) + ': <b>' + Number(count) + '</b></li>').join('');
+    const mappings = (preview.legacyMappings || []).map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code><span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'конфликтов нет' : 'конфликт — миграция заблокирована') + '</span></li>').join('');
+    const next = (preview.counters || []).map(row => '<li>' + esc(row.sourceType) + ': <code>' + esc(row.nextIdentifier || row.error || 'не определён') + '</code></li>').join('');
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Предварительный отчёт импорта</h2><p class="kb-import-warning">Это только проверка: записи не сохранены и обозначения не изменены.</p>' +
+      '<div class="kb-import-columns"><div><h3>Данные STORY</h3><ul><li>Записей: <b>' + Number(s.rows || 0) + '</b></li><li>Обозначений без дублей: <b>' + Number(s.uniqueDesignations || 0) + '</b></li><li>Пустых наименований: <b>' + Number(s.missingNames || 0) + '</b></li><li>Значений «Файл»: <b>' + Number(s.filenameValues || 0) + '</b></li><li>Сохранённых формул: <b>' + Number(s.filenameFormulas || 0) + '</b></li><li>Временных записей: <b>' + Number(s.temporaryRows || 0) + '</b></li><li>Ошибок структуры: <b>' + Number(s.structureErrors || 0) + '</b></li></ul><h3>Типы</h3><ul>' + types + '</ul></div>' +
+      '<div><h3>Кандидаты миграции ЛЭУТ → ЦТНД</h3><ul>' + (mappings || '<li>Старых обозначений не найдено</li>') + '</ul><h3>Следующие номера (проверка)</h3><ul>' + next + '</ul><p>Переход группы при переполнении: +' + Number((preview.rollover || {}).groupIncrement || 0) + ' (настраиваемое правило).</p><p>Ссылки на Google Диск пока не назначались; исходные значения «Файл» сохранены отдельно от будущего URL.</p></div></div>' +
+      ((preview.legacyTextMentions || []).length ? '<details><summary>Упоминания ЛЭУТ в текстовых полях: ' + preview.legacyTextMentions.length + '</summary><ul>' + preview.legacyTextMentions.map(row => '<li>строка ' + Number(row.sourceRow) + ', ' + esc(row.field) + ': ' + esc(row.value) + '</li>').join('') + '</ul></details>' : '') + '</section>';
+    $('kb-stats').innerHTML = '<b>' + Number(s.rows || 0) + '</b> строк в источнике · <b>' + Number(s.structureErrors || 0) + '</b> замечаний · предварительный просмотр';
+    setStatus('Предварительный отчёт готов. База и локальный кэш не изменены.');
+  }
   function importFile(file) {
     if (!file) return;
     setStatus('Читаю «' + file.name + '»…');
-    readText(file).then(text => {
+    readText(file).then(async text => {
+      let parsed = null;
+      try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (_) {}
+      if (parsed && Array.isArray(parsed.sheets)) {
+        if (state.role !== 'admin') throw new Error('JSON-книгу может проверять только администратор КБ');
+        const result = await window.SEGA_KB_API('/api/kb/import/preview', { method: 'POST', body: { workbook: parsed } });
+        showImportPreview(result.preview);
+        return;
+      }
       const rows = KBStructure.parseStructureData(text);
       useRecords(rows);
       try { saveRecords(rows); setStatus('Импортировано и сохранено локально в этом браузере: ' + rows.length + ' записей.'); }
@@ -238,6 +261,7 @@
       state.role = event.detail || null;
       $('btn-kb-open').classList.toggle('hidden', !state.role);
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
+      $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
       if (!state.role) { clearLocalData(); close(); }
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') {

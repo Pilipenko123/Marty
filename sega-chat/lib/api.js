@@ -25,6 +25,7 @@ const musstream = require('./musstream.js');   // pkg3-101: запасной п�
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
+const { previewWorkbookImport } = require('./kb-import'); // KB-UZNTECH: validated, non-mutating workbook import preview
 
 const MB = 1024 * 1024;
 
@@ -2422,6 +2423,18 @@ function createApi(store, opts = {}) {
     if (pathname === '/api/kb/seed' && method === 'GET') {
       if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
       return J(200, { rows: kbUzntechSeed, role: kbRole });
+    }
+    if (pathname === '/api/kb/import/preview' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Предварительный импорт доступен только администратору КБ');
+      try {
+        const workbook = (req.body || {}).workbook;
+        if (!workbook) return E(400, 'Передайте JSON-книгу в поле workbook');
+        const preview = previewWorkbookImport(workbook, kbUzntechSeed);
+        delete preview.rows; // do not echo the whole source file back through the serverless response
+        return J(200, { preview, applied: false });
+      } catch (error) {
+        return E(400, error.message || 'Не удалось проверить JSON-книгу');
+      }
     }
     if (pathname === '/api/kb/access' && (method === 'GET' || method === 'POST')) {
       if (kbRole !== 'admin') return E(403, 'Управлять доступом к КБ может только администратор КБ');
