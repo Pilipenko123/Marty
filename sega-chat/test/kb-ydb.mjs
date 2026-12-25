@@ -21,6 +21,7 @@ try {
   db.kbLegacyMap.push({ id: 'kbmap-a', oldIdentifier: 'ЛЭУТ.001.001', newIdentifier: 'ЦТНД.001.001', migrationStatus: 'pending' });
   db.kbCounters.detail = { prefix: 'ЦТНД.', group: 1, sequence: 4, groupIncrement: 2 };
   db.kbImportState = { status: 'applied', sourceHash: 'test-hash', importedAt: 10, importedBy: 'admin' };
+  db.kbRevision = 7;
   await first.flush(db);
 
   const second = createYdbStore(options);
@@ -33,7 +34,8 @@ try {
   assert.deepEqual(loaded.kbLegacyMap, db.kbLegacyMap);
   assert.deepEqual(loaded.kbCounters, db.kbCounters);
   assert.deepEqual(loaded.kbImportState, db.kbImportState);
-  console.log('kb-ydb: KB cards, usages, audit, issues, legacy map, and settings survive cold start');
+  assert.equal(loaded.kbRevision, 7, 'registry revision invalidation survives YDB cold start');
+  console.log('kb-ydb: KB cards, usages, audit, issues, legacy map, settings, and revision survive cold start');
 } finally {
   await mock.close();
 }

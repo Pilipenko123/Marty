@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [] };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false };
   const storageKey = () => KEY + ':' + (state.userId || 'unknown') + ':' + (state.dataVersion || 'seed-v1');
 
   function esc(value) {
@@ -113,9 +113,130 @@
     return '<article class="kb-issue"><span class="kb-issue-tag">' + esc(issue.text) + '</span><strong>' + esc(code) + '</strong>' +
       (issue.value ? '<small>Проблемное значение: ' + esc(issue.value) + '</small>' : '') + '</article>';
   }
+  function drawViewNav() {
+    document.querySelectorAll('[data-kb-view]').forEach(button => button.classList.toggle('active', button.dataset.kbView === state.view));
+    $('kb-expand-all').classList.toggle('hidden', state.view !== 'tree');
+    $('kb-collapse-all').classList.toggle('hidden', state.view !== 'tree');
+  }
+  function drawRegistry() {
+    const q = state.query.toLocaleLowerCase('ru');
+    const items = state.items.filter(item => (!state.typeFilter || item.type === state.typeFilter) && (!state.statusFilter || item.status === state.statusFilter) && (item.designation + ' ' + item.name + ' ' + item.parents.join(' ')).toLocaleLowerCase('ru').includes(q));
+    items.sort((a, b) => String(a[state.sortBy] || '').localeCompare(String(b[state.sortBy] || ''), 'ru'));
+    $('kb-stats').innerHTML = '<b>' + items.length + '</b> карточек в выборке · <b>' + (state.persisted ? 'серверный реестр' : 'исходный список') + '</b>';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Реестр КБ</h2><p>Откройте карточку для просмотра или редактирования. Обозначения меняются только отдельной контролируемой миграцией.</p></div>' +
+      (state.persisted && ['admin', 'editor'].includes(state.role) ? '<span class="kb-register-role">Редактирование доступно</span>' : '') + '</div>' +
+      '<div class="kb-register-filters"><select id="kb-filter-type"><option value="">Все типы</option><option value="detail"' + (state.typeFilter === 'detail' ? ' selected' : '') + '>Детали</option><option value="assembly"' + (state.typeFilter === 'assembly' ? ' selected' : '') + '>Сборочные единицы</option><option value="unknown/legacy"' + (state.typeFilter === 'unknown/legacy' ? ' selected' : '') + '>Не определён / legacy</option></select><select id="kb-filter-status"><option value="">Все статусы</option><option value="active"' + (state.statusFilter === 'active' ? ' selected' : '') + '>Активные</option><option value="temporary"' + (state.statusFilter === 'temporary' ? ' selected' : '') + '>Временные</option><option value="needs-review"' + (state.statusFilter === 'needs-review' ? ' selected' : '') + '>Требуют проверки</option><option value="archived"' + (state.statusFilter === 'archived' ? ' selected' : '') + '>Архивные</option></select><select id="kb-filter-sort"><option value="designation"' + (state.sortBy === 'designation' ? ' selected' : '') + '>Сортировать по обозначению</option><option value="name"' + (state.sortBy === 'name' ? ' selected' : '') + '>Сортировать по наименованию</option></select></div>' +
+      '<div class="kb-table-wrap"><table class="kb-table"><thead><tr><th>Обозначение</th><th>Наименование</th><th>Тип</th><th>Родители</th><th>Статус</th><th></th></tr></thead><tbody>' + items.map(item =>
+        '<tr><td><code>' + esc(item.designation || '—') + '</code></td><td>' + esc(item.name || 'Без наименования') + '</td><td>' + esc({ detail: 'Деталь', assembly: 'Сборочная единица', 'unknown/legacy': 'Не определён' }[item.type] || item.type) + '</td><td>' + esc(item.parents.join(', ') || '—') + '</td><td><span class="kb-status-pill ' + esc(item.status) + '">' + esc({ active: 'Активна', temporary: 'Временная', 'needs-review': 'Проверить', archived: 'Архив' }[item.status] || item.status) + '</span></td><td><button class="kb-button" data-kb-card="' + esc(item.id) + '">Карточка</button></td></tr>'
+      ).join('') + '</tbody></table>' + (!items.length ? '<div class="kb-empty">По этому запросу карточек нет.</div>' : '') + '</div></section>';
+  }
+  function drawIssues() {
+    $('kb-stats').innerHTML = '<b>' + state.issues.filter(issue => !['fixed', 'rejected'].includes(issue.status)).length + '</b> открытых замечаний · <b>' + state.issues.length + '</b> всего';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Замечания и ошибки</h2><p>Закрытие требует комментария о проверке. Исходные значения при этом не стираются.</p></div><button class="kb-button secondary" data-kb-issue-filter>' + (state.showClosedIssues ? 'Скрыть закрытые' : 'Показать закрытые') + '</button></div>' +
+      (state.issues.length ? '<div class="kb-issue-cards">' + state.issues.map(issue => {
+        const item = state.items.find(row => row.id === issue.itemId) || {};
+        const done = ['fixed', 'rejected'].includes(issue.status);
+        const canEdit = ['admin', 'editor'].includes(state.role);
+        return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + (canEdit ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="' + (done ? 'new' : 'fixed') + '">' + (done ? 'Вернуть в работу' : 'Закрыть с комментарием') + '</button>' : '') + '</div></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">Открытых замечаний нет.</div>') + '</section>';
+  }
+  function drawAudit() {
+    $('kb-stats').innerHTML = '<b>' + state.audit.length + '</b> последних записей журнала';
+    const labels = { 'item-update': 'Изменение карточки', 'usages-update': 'Изменение связей', 'item-archive': 'Архивация карточки', 'item-restore': 'Восстановление карточки', 'issue-status': 'Изменение замечания', import: 'Импорт реестра' };
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Журнал изменений</h2><p>Последние действия редакторов и администраторов КБ.</p></div></div>' +
+      (state.audit.length ? '<div class="kb-audit-list">' + state.audit.map(row => {
+        const oldText = row.oldValue == null ? '' : (typeof row.oldValue === 'string' ? row.oldValue : JSON.stringify(row.oldValue));
+        const newText = row.newValue == null ? '' : (typeof row.newValue === 'string' ? row.newValue : JSON.stringify(row.newValue));
+        return '<article><time>' + esc(new Date(row.at).toLocaleString('ru')) + '</time><div><strong>' + esc(labels[row.action] || row.action) + '</strong><span>' + esc(row.userName || 'Участник') + (row.designation ? ' · ' + esc(row.designation) : '') + '</span>' + ((oldText || newText) ? '<small>Было: ' + esc(oldText || '—') + ' → стало: ' + esc(newText || '—') + '</small>' : '') + (row.details && row.details.issueType ? '<small>Замечание: ' + esc(row.details.issueType) + '</small>' : '') + '</div></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">В журнале пока нет действий.</div>') + '</section>';
+  }
+  function drawCard() {
+    const item = state.focusedItem;
+    if (!item) { state.view = 'registry'; draw(); return; }
+    const canManage = state.persisted && ['admin', 'editor'].includes(state.role);
+    const canEdit = canManage && item.status !== 'archived';
+    const parentOptions = state.items.filter(row => row.id !== item.id && !['archived', 'temporary'].includes(row.status) && row.type !== 'detail').map(row => '<option value="' + esc(row.id) + '"' + (item.parentItemIds.includes(row.id) ? ' selected' : '') + '>' + esc(row.designation + ' — ' + (row.name || 'Без наименования')) + '</option>').join('');
+    $('kb-stats').innerHTML = '<b>' + esc(item.designation) + '</b> · источник: строка ' + esc(item.sourceRow || '—');
+    $('kb-tree').innerHTML = '<section class="kb-card-editor"><button class="kb-back" data-kb-back>← К реестру</button><h2>' + esc(item.designation || 'Карточка') + '</h2>' + (!state.persisted ? '<p class="kb-import-warning">Это исходный список до импорта. Сначала администратор должен подтвердить импорт в серверное хранилище.</p>' : '') +
+      '<div class="kb-form-grid"><label>Наименование<input id="kb-card-name" maxlength="1000" value="' + esc(item.name) + '" ' + (canEdit ? '' : 'disabled') + '></label><label>Тип<select id="kb-card-type" ' + (canEdit ? '' : 'disabled') + '><option value="detail"' + (item.type === 'detail' ? ' selected' : '') + '>Деталь</option><option value="assembly"' + (item.type === 'assembly' ? ' selected' : '') + '>Сборочная единица</option><option value="unknown/legacy"' + (item.type === 'unknown/legacy' ? ' selected' : '') + '>Не определён / старый формат</option></select></label>' +
+      '<label class="wide">Родительские сборки <select id="kb-card-parents" multiple size="8" ' + (canEdit ? '' : 'disabled') + '>' + parentOptions + '</select><small>Можно выбрать несколько. `нет` не считается корнем; для временной записи выберите корректную сборку.</small></label>' +
+      '<label class="wide">Ссылка на Google Drive<input id="kb-card-drive" type="url" placeholder="https://drive.google.com/file/d/..." value="' + esc(item.driveUrl) + '" ' + (canEdit ? '' : 'disabled') + '></label><label class="wide">Примечание<textarea id="kb-card-notes" maxlength="10000" rows="5" ' + (canEdit ? '' : 'disabled') + '>' + esc(item.notes) + '</textarea></label></div>' +
+      '<details class="kb-source-record"><summary>Исходные данные Excel (только для сверки)</summary><pre>' + esc(JSON.stringify({ filename: item.filename, filenameFormula: item.filenameFormula, sourceRecord: item.sourceRecord }, null, 2)) + '</pre></details>' +
+      (canManage ? '<div class="kb-card-actions">' + (canEdit ? '<button class="kb-button" data-kb-save-card="' + esc(item.id) + '">Сохранить карточку</button>' : '') + '<button class="kb-button secondary" data-kb-archive="' + esc(item.id) + '" data-next-archive="' + (item.status === 'archived' ? 'restore' : 'archive') + '">' + (item.status === 'archived' ? 'Восстановить из архива' : 'Архивировать') + '</button></div>' : '') + '</section>';
+  }
+  async function loadViewData() {
+    const [registry, issues] = await Promise.all([window.SEGA_KB_API('/api/kb/items?status=all'), window.SEGA_KB_API('/api/kb/issues' + (state.showClosedIssues ? '?status=all' : ''))]);
+    state.items = registry.items || []; state.persisted = !!registry.persisted; state.issues = issues.issues || [];
+  }
+  async function openCard(id) {
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id));
+      const item = result.item;
+      item.parentItemIds = result.parentItemIds || [];
+      state.focusedItem = item; state.view = 'registry';
+      if (!state.items.some(row => row.id === id)) await loadViewData();
+      draw();
+    } catch (error) { setStatus(error.message || 'Карточка недоступна', true); }
+  }
+  async function saveCard(id) {
+    const body = { name: $('kb-card-name').value, type: $('kb-card-type').value, driveUrl: $('kb-card-drive').value, notes: $('kb-card-notes').value };
+    const parentItemIds = [...$('kb-card-parents').selectedOptions].map(option => option.value);
+    try {
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id), { method: 'PATCH', body });
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id) + '/usages', { method: 'PUT', body: { parentItemIds } });
+      await loadViewData();
+      setStatus('Карточка и связи сохранены на сервере.');
+      await openCard(id);
+    } catch (error) { setStatus(error.message || 'Не удалось сохранить карточку', true); }
+  }
+  async function toggleArchive(id, action) {
+    const verb = action === 'restore' ? 'восстановить' : 'архивировать';
+    if (!window.confirm('Подтвердите: ' + verb + ' эту карточку?')) return;
+    try {
+      await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: { confirm: true } });
+      await loadViewData(); await openCard(id); setStatus(action === 'restore' ? 'Карточка восстановлена.' : 'Карточка перемещена в архив.');
+    } catch (error) { setStatus(error.message || 'Действие не выполнено', true); }
+  }
+  async function changeIssue(id, status) {
+    let resolution = '';
+    if (status !== 'new') {
+      resolution = window.prompt('Кратко укажите, что проверено или исправлено:');
+      if (!resolution || !resolution.trim()) return;
+    }
+    try {
+      await window.SEGA_KB_API('/api/kb/issues/' + encodeURIComponent(id), { method: 'PATCH', body: { status, resolution } });
+      await switchView('issues'); setStatus('Статус замечания сохранён в журнале.');
+    } catch (error) { setStatus(error.message || 'Не удалось изменить замечание', true); }
+  }
+  async function switchView(view) {
+    state.focusedItem = null; state.view = view;
+    try {
+      if (view === 'tree') {
+        const payload = await window.SEGA_KB_API('/api/kb/seed');
+        state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
+        const incomingVersion = payload.dataVersion || 'seed-v1';
+        if (incomingVersion !== state.dataVersion) {
+          state.dataVersion = incomingVersion;
+          const rows = KBStructure.normalizeStructureRows(payload.rows);
+          useRecords(rows);
+          try { saveRecords(rows); } catch (_) {}
+        }
+      } else {
+        await loadViewData();
+        if (view === 'audit') { const result = await window.SEGA_KB_API('/api/kb/audit'); state.audit = result.audit || []; }
+      }
+    } catch (error) { setStatus(error.message || 'Не удалось загрузить раздел', true); }
+    draw();
+  }
   function draw() {
+    drawViewNav();
     const treeEl = $('kb-tree'), statsEl = $('kb-stats');
-    if (!treeEl || !state.tree) return;
+    if (!treeEl) return;
+    if (state.focusedItem) { drawCard(); return; }
+    if (state.view === 'registry') { drawRegistry(); return; }
+    if (state.view === 'issues') { drawIssues(); return; }
+    if (state.view === 'audit') { drawAudit(); return; }
+    if (!state.tree) return;
     const t = state.tree, query = state.query.trim(), matchSets = markMatchesAndAncestors(query);
     const { hits, reveal } = matchSets;
     const groups = [['Основные изделия', t.mainRoots], ['Прочие изделия и компоненты', t.otherRoots]];
@@ -163,7 +284,9 @@
     try {
       const payload = await window.SEGA_KB_API('/api/kb/seed');
       state.role = payload.role;
+      state.view = 'tree'; state.focusedItem = null;
       state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
+      document.querySelector('[data-kb-view="audit"]').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
       const incomingVersion = payload.dataVersion || 'seed-v1';
@@ -283,11 +406,25 @@
     $('kb-access-close').addEventListener('click', () => $('kb-access-dialog').classList.add('hidden'));
     $('kb-access-save').addEventListener('click', saveAccess);
     $('kb-import-trigger').addEventListener('click', () => $('kb-file').click());
+    document.querySelectorAll('[data-kb-view]').forEach(button => button.addEventListener('click', () => switchView(button.dataset.kbView)));
+    $('kb-tree').addEventListener('change', event => {
+      if (event.target.id === 'kb-filter-type') state.typeFilter = event.target.value;
+      else if (event.target.id === 'kb-filter-status') state.statusFilter = event.target.value;
+      else if (event.target.id === 'kb-filter-sort') state.sortBy = event.target.value;
+      else return;
+      draw();
+    });
     $('kb-tree').addEventListener('click', event => {
-      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply]');
+      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter]');
       if (!button) return;
       if (button.hasAttribute('data-kb-import')) { $('kb-file').click(); return; }
       if (button.hasAttribute('data-kb-import-apply')) { applyWorkbook(); return; }
+      if (button.hasAttribute('data-kb-card')) { openCard(button.dataset.kbCard); return; }
+      if (button.hasAttribute('data-kb-back')) { state.focusedItem = null; state.view = 'registry'; switchView('registry'); return; }
+      if (button.hasAttribute('data-kb-save-card')) { saveCard(button.dataset.kbSaveCard); return; }
+      if (button.hasAttribute('data-kb-archive')) { toggleArchive(button.dataset.kbArchive, button.dataset.nextArchive); return; }
+      if (button.hasAttribute('data-kb-issue')) { changeIssue(button.dataset.kbIssue, button.dataset.nextIssue); return; }
+      if (button.hasAttribute('data-kb-issue-filter')) { state.showClosedIssues = !state.showClosedIssues; switchView('issues'); return; }
       const id = button.getAttribute('data-kb-toggle');
       if (state.opened.has(id)) state.opened.delete(id); else state.opened.add(id);
       draw();

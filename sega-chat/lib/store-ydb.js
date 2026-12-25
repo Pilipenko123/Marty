@@ -177,7 +177,7 @@ function createYdbStore(opts = {}) {
     b: db.bonds, q: db.bondReqs, x49: !!db.dmSaved49,
     kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null,
     kbCounters: db.kbCounters || { detail: null, assembly: null, groupIncrement: 2 },
-    kbImportState: db.kbImportState || { status: 'empty' } });
+    kbImportState: db.kbImportState || { status: 'empty' }, kbRevision: db.kbRevision || 0 });
 
   function takeSnapshot() {
     return {
@@ -280,6 +280,7 @@ function createYdbStore(opts = {}) {
     if (typeof core.kbAdminId === 'string') db.kbAdminId = core.kbAdminId;
     if (core.kbCounters && typeof core.kbCounters === 'object') db.kbCounters = core.kbCounters;
     if (core.kbImportState && typeof core.kbImportState === 'object') db.kbImportState = core.kbImportState;
+    db.kbRevision = Number.isSafeInteger(core.kbRevision) && core.kbRevision >= 0 ? core.kbRevision : 0;
     db.seq = num(m.seq);
     db.gen = num(m.gen);
     db.chg = num(m.chg);
@@ -551,7 +552,7 @@ function createYdbStore(opts = {}) {
         bonds: db.bonds, bondReqs: db.bondReqs, dmSaved49: !!db.dmSaved49,
         kbAccess: db.kbAccess || {}, kbAdminId: db.kbAdminId || null,
         kbCounters: db.kbCounters || { detail: null, assembly: null, groupIncrement: 2 },
-        kbImportState: db.kbImportState || { status: 'empty' } }));   // KB-UZNTECH settings share the common YDB record
+        kbImportState: db.kbImportState || { status: 'empty' }, kbRevision: db.kbRevision || 0 }));   // KB-UZNTECH settings share the common YDB record
     }
     if (db.seq !== snap.seq) { adds.push('#seq :dseq'); names['#seq'] = 'seq'; values[':dseq'] = N(db.seq - snap.seq); }
     if (db.gen !== snap.gen) { adds.push('#gen :dgen'); names['#gen'] = 'gen'; values[':dgen'] = N(db.gen - snap.gen); }

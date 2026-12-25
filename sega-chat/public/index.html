@@ -395,9 +395,15 @@
     <aside class="kb-sidebar">
       <label class="kb-search-label" for="kb-search">Поиск по номеру или названию</label>
       <input id="kb-search" class="kb-search" type="search" placeholder="Например: 672661 или вал…" autocomplete="off">
+      <nav class="kb-views" aria-label="Разделы КБ">
+        <button type="button" data-kb-view="tree" class="active">Структура</button>
+        <button type="button" data-kb-view="registry">Реестр и карточки</button>
+        <button type="button" data-kb-view="issues">Замечания</button>
+        <button type="button" data-kb-view="audit">Журнал</button>
+      </nav>
       <div class="kb-sidebar-actions"><button type="button" id="kb-expand-all">Раскрыть всё</button><button type="button" id="kb-collapse-all">Свернуть всё</button></div>
       <div id="kb-stats" class="kb-stats"></div>
-      <div class="kb-note">Начальная структура выдаётся после входа с правом на КБ. Роли назначаются администратором, но сейчас раздел доступен только для просмотра: локальная копия и импорт сохраняются в этом браузере, общих правок и синхронизации пока нет.</div>
+      <div class="kb-note">Данные КБ загружаются и сохраняются на сервере SEGA-CHAT. Исходная строка импорта хранится отдельно от проверенных полей карточки; исправления и действия фиксируются в журнале. Доступ проверяется сервером по назначенной роли.</div>
       <div id="kb-status" class="kb-status" role="status"></div>
     </aside>
     <main class="kb-content"><div id="kb-tree" class="kb-tree"></div></main>

@@ -1,0 +1,473 @@
+{
+  "document": {
+    "title": "Generator_app: functional and technical analysis",
+    "source_file": "Generator_app(1).xlsm",
+    "analysis_scope": "Excel workbook structure, cell formulas, form controls, VBA modules and STORY data",
+    "language": "ru",
+    "status": "Initial reverse-engineering specification; external HTML/JavaScript viewer not included in source upload"
+  },
+  "application": {
+    "name": "Generator",
+    "purpose": "Generate design-documentation identifiers for parts and assembly units, maintain a registry of generated/existing items, and export hierarchy data for an external structure viewer.",
+    "platform_original": "Microsoft Excel macro-enabled workbook (.xlsm) with VBA",
+    "sheets": [
+      {
+        "name": "Генератор",
+        "role": "Main user interface and number counters",
+        "range_used": "A1:E3",
+        "columns": {
+          "A": "Object type",
+          "B": "Identifier prefix",
+          "C": "Group number",
+          "D": "Current sequence number",
+          "E": "Button/action placeholder"
+        },
+        "rows": [
+          {
+            "row": 2,
+            "object_type": "Деталь",
+            "prefix_cell": "B2",
+            "prefix_value": "ЛЭУТ.",
+            "group_cell": "C2",
+            "group_value": 1,
+            "counter_cell": "D2",
+            "counter_value_at_file_inspection": 40,
+            "button_macro": "Generate_Detail_Number"
+          },
+          {
+            "row": 3,
+            "object_type": "Сб. единица",
+            "prefix_cell": "B3",
+            "prefix_value": "ЛЭУТ.",
+            "group_cell": "C3",
+            "group_value": 2,
+            "counter_cell": "D3",
+            "counter_value_at_file_inspection": 83,
+            "button_macro": "Generate_SB_Number"
+          }
+        ],
+        "controls": [
+          {
+            "label": "Генерировать номер детали",
+            "control_name": "Button 35",
+            "macro": "Generate_Detail_Number",
+            "anchor": "approximately E2"
+          },
+          {
+            "label": "Генерировать номер СБ",
+            "control_name": "Button 36",
+            "macro": "Generate_SB_Number",
+            "anchor": "approximately E3"
+          },
+          {
+            "label": "Запустить структуру КД",
+            "control_name": "Button 37",
+            "macro": "LaunchStructureView"
+          },
+          {
+            "label": "Удалить случайно сгенерированный номер",
+            "control_name": "Button 38",
+            "macro": "DeleteItem"
+          }
+        ]
+      },
+      {
+        "name": "STORY",
+        "role": "Registry/history of items",
+        "range_used": "A1:G143",
+        "freeze_panes": "A126",
+        "columns": {
+          "A": "Номер: identifier",
+          "B": "Дата: date/time",
+          "C": "Тип: object type",
+          "D": "Наименование (заполняется вручную): name",
+          "E": "Файл: formula-generated filename in some historical rows",
+          "F": "Применяемость: parent assembly identifier(s), currently stored as text",
+          "G": "Примечание: free-form note"
+        },
+        "observed_data": {
+          "records_with_identifier": 141,
+          "parts": 39,
+          "assembly_units": 82,
+          "records_without_type": 21,
+          "records_missing_name": [
+            {
+              "row": 14,
+              "identifier": "ЦТНД.672661.052"
+            },
+            {
+              "row": 59,
+              "identifier": "ЦТНД.001.026"
+            },
+            {
+              "row": 71,
+              "identifier": "ЦТНД.001.035"
+            }
+          ],
+          "duplicate_identifiers_found": 0,
+          "formula_count": 64,
+          "formula_pattern": "=CONCATENATE(Arow,\"_\",Drow)",
+          "formula_location": "Column E, only in part of the existing history (rows 5 through 75)"
+        }
+      },
+      {
+        "name": "Правки и примечания",
+        "role": "Auxiliary notes sheet",
+        "observed_content": "No cell data found in the inspected worksheet."
+      }
+    ]
+  },
+  "identifier_rules": {
+    "detail": {
+      "prefix_source": "Генератор!B2",
+      "group_source": "Генератор!C2",
+      "sequence_source": "Генератор!D2",
+      "initial_observed_values": {
+        "prefix": "ЛЭУТ.",
+        "group": 1,
+        "sequence": 40
+      },
+      "format": "prefix + group padded to 3 digits + '.' + sequence padded to 3 digits",
+      "example_next_identifier_from_initial_values": "ЛЭУТ.001.041",
+      "rollover": {
+        "condition": "Current sequence value is >= 999 before increment",
+        "sequence_after_rollover": 1,
+        "group_change": "+2"
+      }
+    },
+    "assembly_unit": {
+      "prefix_source": "Генератор!B3",
+      "group_source": "Генератор!C3",
+      "sequence_source": "Генератор!D3",
+      "initial_observed_values": {
+        "prefix": "ЛЭУТ.",
+        "group": 2,
+        "sequence": 83
+      },
+      "format": "prefix + group padded to 3 digits + '.' + sequence padded to 3 digits",
+      "example_next_identifier_from_initial_values": "ЛЭУТ.002.084",
+      "rollover": {
+        "condition": "Current sequence value is >= 999 before increment",
+        "sequence_after_rollover": 1,
+        "group_change": "+2"
+      }
+    },
+    "important": [
+      "The prefix and group are stored separately from the sequence counter.",
+      "The sequence counter is incremented before the name and parent prompts are completed.",
+      "The current implementation does not check whether the newly generated identifier already exists in STORY."
+    ]
+  },
+  "vba_modules": [
+    {
+      "module": "Module1",
+      "procedure": "Generate_Detail_Number",
+      "trigger": "Button 35",
+      "inputs": [
+        {
+          "source": "Генератор!B2",
+          "name": "prefix"
+        },
+        {
+          "source": "Генератор!C2",
+          "name": "group"
+        },
+        {
+          "source": "Генератор!D2",
+          "name": "sequence"
+        },
+        {
+          "source": "InputBox",
+          "name": "itemName",
+          "prompt": "Введите наименование для новой детали:",
+          "default": "Деталь"
+        },
+        {
+          "source": "InputBox",
+          "name": "parentAssembly",
+          "prompt": "Введите номер родительской СБ (если есть, иначе оставьте пустым):"
+        }
+      ],
+      "writes": [
+        "Updates Генератор!C2 and/or Генератор!D2",
+        "Appends a new row to STORY based on the last non-empty cell in column A",
+        "STORY column A = generated identifier",
+        "STORY column B = Now()",
+        "STORY column C = Деталь",
+        "STORY column D = itemName",
+        "STORY column F = parentAssembly"
+      ],
+      "algorithm": [
+        "Read prefix, group and sequence from row 2.",
+        "If sequence >= 999, set sequence to 1 and increase group by 2; otherwise increase sequence by 1.",
+        "Format group and sequence as three-digit strings.",
+        "Build identifier as prefix + group + '.' + sequence.",
+        "Ask for item name. If Trim(itemName) is empty, show a warning and exit.",
+        "Ask for optional parent assembly identifier.",
+        "Find next registry row using last non-empty cell in STORY column A.",
+        "Write identifier, current date/time, type, name and parent assembly.",
+        "Show success message."
+      ],
+      "known_behavioral_risks": [
+        "Counter is changed before the name prompt. Empty name or cancellation leaves a gap in numbering.",
+        "Parent identifier is accepted as free text without validation.",
+        "No duplicate identifier check is performed.",
+        "Column E filename formula is not written by this macro."
+      ]
+    },
+    {
+      "module": "Module2",
+      "procedure": "Generate_SB_Number",
+      "trigger": "Button 36",
+      "inputs": [
+        {
+          "source": "Генератор!B3",
+          "name": "prefix"
+        },
+        {
+          "source": "Генератор!C3",
+          "name": "group"
+        },
+        {
+          "source": "Генератор!D3",
+          "name": "sequence"
+        },
+        {
+          "source": "InputBox",
+          "name": "itemName",
+          "prompt": "Введите наименование для новой сборочной единицы:",
+          "default": "Сборка"
+        },
+        {
+          "source": "InputBox",
+          "name": "parentAssembly",
+          "prompt": "Введите номер родительской СБ (если есть, иначе оставьте пустым):"
+        }
+      ],
+      "writes": [
+        "Updates Генератор!C3 and/or Генератор!D3",
+        "Appends a new row to STORY based on the last non-empty cell in column A",
+        "STORY column A = generated identifier",
+        "STORY column B = Now()",
+        "STORY column C = Сборочная единица",
+        "STORY column D = itemName",
+        "STORY column F = parentAssembly"
+      ],
+      "algorithm": [
+        "Same sequence and rollover logic as Generate_Detail_Number, using row 3.",
+        "Build identifier as prefix + three-digit group + '.' + three-digit sequence.",
+        "Ask for name and optional parent assembly.",
+        "Append registry record and show a success message."
+      ],
+      "known_behavioral_risks": [
+        "Counter is changed before the name prompt. Empty name or cancellation leaves a gap in numbering.",
+        "Parent identifier is accepted as free text without validation.",
+        "No duplicate identifier check is performed.",
+        "Column E filename formula is not written by this macro."
+      ]
+    },
+    {
+      "module": "Module3",
+      "procedures": [
+        "LaunchStructureView",
+        "WriteStructureToJsFile"
+      ],
+      "trigger": "Button 37",
+      "external_files": [
+        {
+          "name": "generator.html",
+          "path_rule": "same directory as workbook",
+          "required": true
+        },
+        {
+          "name": "data.js",
+          "path_rule": "same directory as workbook",
+          "generated_by_macro": true
+        }
+      ],
+      "algorithm": [
+        "Set data.js and generator.html paths to ThisWorkbook.Path plus their filenames.",
+        "If generator.html does not exist, show an error and stop.",
+        "Read STORY sheet and find last non-empty row in column A.",
+        "Loop through rows 2 through last row.",
+        "Read itemId from column A, parentId from column F and itemName from column D.",
+        "If itemId is non-empty, append an object with id, parent and name to a JavaScript array.",
+        "Escape double quote characters in itemName.",
+        "Write UTF-8 text to data.js as: var structureData = [...];",
+        "Open generator.html using FollowHyperlink."
+      ],
+      "exported_object_schema": {
+        "id": "string: STORY column A",
+        "parent": "string: STORY column F",
+        "name": "string: STORY column D"
+      },
+      "known_behavioral_risks": [
+        "Only double quotes in itemName are escaped. Backslashes, line breaks, tabs and other JSON control characters are not safely escaped.",
+        "The parent value is treated as one string, even though some cells contain comma-separated multiple parent identifiers.",
+        "The export omits type, date, filename and notes.",
+        "The HTML viewer and any additional JavaScript/CSS assets were not included in the uploaded workbook, so their UI and behavior are not yet verified."
+      ]
+    },
+    {
+      "module": "Module4",
+      "procedure": "DeleteItem",
+      "trigger": "Button 38",
+      "inputs": [
+        {
+          "source": "InputBox",
+          "name": "itemToDelete",
+          "prompt": "Пожалуйста, введите ПОЛНЫЙ номер элемента, который нужно удалить (например, ЛЭУТ.001.005):"
+        }
+      ],
+      "algorithm": [
+        "Ask the user for a full identifier.",
+        "Exit if the input is blank or cancelled.",
+        "Search exact match in STORY column A.",
+        "If not found, show not-found message.",
+        "If found, display identifier and name and ask for confirmation. Default button is No.",
+        "If confirmed, split identifier by periods.",
+        "If the split result has exactly three parts and middle part is 001, decrement Генератор!D2 by 1.",
+        "If the split result has exactly three parts and middle part is 002, decrement Генератор!D3 by 1.",
+        "Delete the entire registry row.",
+        "Show success message."
+      ],
+      "known_behavioral_risks": [
+        "The macro decrements the active counter regardless of whether the deleted item is the latest generated item.",
+        "The group counter is not restored.",
+        "After rollover to groups 003, 004 and subsequent groups, the middle segment is no longer 001 or 002, so the relevant counter is not decremented.",
+        "Deleting an older record can make a previously issued sequence number available again, potentially creating a duplicate.",
+        "A sequence counter can become zero if it is decremented when already at one.",
+        "The macro does not validate whether the identifier being deleted was generated by the current counter."
+      ]
+    }
+  ],
+  "formulas": [
+    {
+      "location": "STORY column E",
+      "count": 64,
+      "pattern": "=CONCATENATE(Arow,\"_\",Drow)",
+      "meaning": "Build a filename-like string from identifier, underscore and item name.",
+      "example": "ЦТНД.001.002_Полоса",
+      "coverage": "Only part of existing rows, observed in rows 5 through 75.",
+      "important": "VBA generation procedures do not populate this formula for newly appended records."
+    }
+  ],
+  "links_and_dependencies": {
+    "cell_hyperlinks_found": 0,
+    "external_workbook_links_found": 0,
+    "external_runtime_dependency": {
+      "type": "local HTML file",
+      "file": "generator.html",
+      "opened_by": "ThisWorkbook.FollowHyperlink",
+      "location": "same folder as workbook"
+    },
+    "generated_runtime_file": {
+      "file": "data.js",
+      "encoding": "UTF-8",
+      "global_variable": "structureData"
+    },
+    "missing_from_upload": [
+      "generator.html",
+      "any JavaScript files imported by generator.html",
+      "any CSS files, images or other assets used by the viewer"
+    ]
+  },
+  "data_model_recommendation_for_reimplementation": {
+    "entities": [
+      {
+        "name": "DocumentItem",
+        "fields": [
+          {
+            "name": "id",
+            "type": "string",
+            "required": true,
+            "unique": true
+          },
+          {
+            "name": "type",
+            "type": "enum",
+            "values": [
+              "Деталь",
+              "Сборочная единица",
+              "other/legacy/unknown"
+            ]
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "created_at",
+            "type": "datetime"
+          },
+          {
+            "name": "filename",
+            "type": "string"
+          },
+          {
+            "name": "notes",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "AssemblyUsage",
+        "fields": [
+          {
+            "name": "child_item_id",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "parent_assembly_id",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "note": "Use a separate relation table to support multiple parent assemblies rather than comma-separated text."
+      },
+      {
+        "name": "NumberingCounter",
+        "fields": [
+          {
+            "name": "object_type",
+            "type": "enum",
+            "values": [
+              "Деталь",
+              "Сборочная единица"
+            ]
+          },
+          {
+            "name": "prefix",
+            "type": "string"
+          },
+          {
+            "name": "group_number",
+            "type": "integer"
+          },
+          {
+            "name": "sequence_number",
+            "type": "integer"
+          }
+        ]
+      }
+    ],
+    "safety_rules_recommended": [
+      "Reserve/generate identifier and insert registry record in one atomic operation.",
+      "Validate uniqueness of every identifier at database level.",
+      "Do not decrement a counter when deleting an arbitrary historical record.",
+      "Prefer soft-delete or archival instead of physically deleting engineering-document history.",
+      "Validate parent identifiers and prevent self-parenting and hierarchy cycles.",
+      "Use standards-compliant JSON serialization instead of manual string concatenation.",
+      "Preserve unknown legacy fields and records during import."
+    ]
+  },
+  "verification_and_open_questions": [
+    "Inspect generator.html and its dependent assets to document the exact structure-tree UI, navigation, filtering and hierarchy behavior.",
+    "Confirm the business rule for group rollover: the source VBA increases the group by 2 after sequence 999.",
+    "Confirm whether multiple parent assemblies are a supported normal case; the STORY data contains comma-separated parent identifiers.",
+    "Confirm whether deleted identifiers should ever be reusable. Current macro behavior is unsafe for historical deletion.",
+    "Confirm whether filename should be generated automatically for all new records.",
+    "Confirm whether existing ЦТНД-prefixed identifiers and ЛЭУТ-prefixed identifiers share one registry and whether their numbering rules differ."
+  ]
+}

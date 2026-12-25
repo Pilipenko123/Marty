@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Структура конструкторской документации</title>
+    <!-- Подключаем файл с данными, который создал Excel -->
+    <script src="data.js"></script>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            margin: 20px;
+            background-color: #f8f9fa;
+        }
+        .container {
+            max-width: 800px;
+            margin: auto;
+            background: #fff;
+            padding: 20px 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+        }
+        h1 {
+            border-bottom: 2px solid #e9ecef;
+            padding-bottom: 10px;
+            color: #212529;
+        }
+        .search-container {
+            display: flex; gap: 10px; align-items: center; margin-bottom: 20px;
+            padding: 10px; background-color: #f8f9fa; border: 1px solid #dee2e6; border-radius: 5px;
+        }
+        #search-input {
+            flex-grow: 1; padding: 8px; border: 1px solid #ced4da; border-radius: 4px; font-size: 16px;
+        }
+        .btn {
+            padding: 8px 15px; border: none; border-radius: 4px; cursor: pointer;
+            font-weight: bold; color: white; transition: background-color 0.2s;
+        }
+        #search-button { background-color: #0d6efd; }
+        #search-button:hover { background-color: #0b5ed7; }
+        #reset-button { background-color: #6c757d; }
+        #reset-button:hover { background-color: #5c636a; }
+        #search-result {
+            font-weight: bold; min-width: 140px; text-align: right;
+        }
+        
+        .tree-section {
+            border: 1px solid #dee2e6;
+            border-radius: 5px;
+            padding: 15px;
+            margin-top: 25px;
+            position: relative;
+        }
+        .tree-section-title {
+            position: absolute;
+            top: -12px;
+            left: 15px;
+            background-color: #fff;
+            padding: 0 10px;
+            font-weight: bold;
+            color: #495057;
+        }
+        
+        .highlight { background-color: #b3e5fc; border-radius: 3px; padding: 2px 4px; }
+        .tree, .tree ul { list-style-type: none; padding-left: 20px; }
+        .tree { padding-left: 0; }
+        .tree li { position: relative; padding: 4px 0 4px 10px; }
+        .tree li::before, .tree li::after { content: ''; position: absolute; left: 0; }
+        .tree li::before { border-left: 1px solid #adb5bd; width: 1px; top: -12px; height: 100%; }
+        .tree li::after { border-top: 1px solid #adb5bd; height: 1px; top: 15px; width: 10px; }
+        .tree li:last-child::before { height: 28px; }
+        .tree > li::before, .tree > li::after { display: none; }
+        .toggle {
+            cursor: pointer; font-family: monospace; font-size: 1.1em;
+            position: absolute; left: -20px; top: 9px; width: 15px; height: 15px;
+            text-align: center; line-height: 15px; border: 1px solid #adb5bd;
+            border-radius: 3px; background: #fff; user-select: none;
+        }
+        .nested { display: none; }
+        .active { display: block; }
+        .item-content { display: inline-block; }
+        .item-id { color: #6c757d; }
+        .item-name { font-weight: 500; margin-left: 8px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>СТРУКТУРА КД</h1>
+    <div class="search-container">
+        <input type="text" id="search-input" placeholder="Введите номер или наименование...">
+        <button id="search-button" class="btn">НАЙТИ</button>
+        <button id="reset-button" class="btn">Сбросить</button>
+        <span id="search-result"></span>
+    </div>
+    
+    <div id="main-items-section" class="tree-section" style="display: none;">
+        <div class="tree-section-title">Основные изделия</div>
+        <ul id="main-tree-root" class="tree"></ul>
+    </div>
+    
+    <div id="other-items-section" class="tree-section" style="display: none;">
+        <div class="tree-section-title">Прочие изделия и компоненты</div>
+        <ul id="other-tree-root" class="tree"></ul>
+    </div>
+    
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const mainTreeRoot = document.getElementById('main-tree-root');
+        const otherTreeRoot = document.getElementById('other-tree-root');
+        const mainItemsSection = document.getElementById('main-items-section');
+        const otherItemsSection = document.getElementById('other-items-section');
+        
+        const searchInput = document.getElementById('search-input');
+        const searchButton = document.getElementById('search-button');
+        const resetButton = document.getElementById('reset-button');
+        const searchResult = document.getElementById('search-result');
+        
+        const domNodeMap = new Map();
+
+        // --- ШАГ 1: ИСПРАВЛЕННАЯ ЛОГИКА ПОСТРОЕНИЯ ДЕРЕВА ---
+        function buildTree() {
+            // Создаем карту всех элементов, добавляя поле для дочерних
+            const itemMap = new Map(structureData.map(item => [item.id, { ...item, children: [] }]));
+            
+            // Массив для всех корневых узлов (у которых нет родителя в списке)
+            const allRootNodes = [];
+
+            // ЭТАП A: Строим полную иерархию.
+            // Проходим по каждому элементу и прикрепляем его к его родителям.
+            for (const node of itemMap.values()) {
+                let hasValidParent = false;
+                if (node.parent) {
+                    const parentIds = node.parent.split(',').map(p => p.trim());
+                    parentIds.forEach(parentId => {
+                        if (itemMap.has(parentId)) {
+                            itemMap.get(parentId).children.push(node);
+                            hasValidParent = true;
+                        }
+                    });
+                }
+                
+                // Если у узла нет родителя, который есть в нашем списке, считаем его корневым.
+                if (!hasValidParent) {
+                    allRootNodes.push(node);
+                }
+            }
+
+            // ЭТАП B: Сортируем готовые корневые узлы по категориям.
+            const mainTreeData = [];
+            const otherTreeData = [];
+            const mainItemRegex = /^ЛЭУТ\.\d{6}\.\d{3}(\.\d+)?$/;
+
+            allRootNodes.forEach(node => {
+                if (mainItemRegex.test(node.id)) {
+                    mainTreeData.push(node);
+                } else {
+                    otherTreeData.push(node);
+                }
+            });
+
+            // ЭТАП C: Рендерим оба дерева.
+            if (mainTreeData.length > 0) {
+                renderNodes(mainTreeData, mainTreeRoot);
+                mainItemsSection.style.display = 'block';
+            }
+            if (otherTreeData.length > 0) {
+                renderNodes(otherTreeData, otherTreeRoot);
+                otherItemsSection.style.display = 'block';
+            }
+        }
+
+        // Функция renderNodes остается без изменений
+        function renderNodes(nodes, container) {
+            nodes.forEach(node => {
+                const li = document.createElement('li');
+                const content = document.createElement('span');
+                content.className = 'item-content';
+                content.innerHTML = `<span class="item-id">${node.id}</span><span class="item-name">${node.name}</span>`;
+                
+                if (node.children.length > 0) {
+                    const toggle = document.createElement('span');
+                    toggle.className = 'toggle';
+                    toggle.textContent = '+';
+                    li.appendChild(toggle);
+                }
+                
+                li.appendChild(content);
+                container.appendChild(li);
+                
+                if (!domNodeMap.has(node.id)) {
+                    domNodeMap.set(node.id, []);
+                }
+                domNodeMap.get(node.id).push(li);
+
+                if (node.children.length > 0) {
+                    const ul = document.createElement('ul');
+                    ul.className = 'nested';
+                    li.appendChild(ul);
+                    renderNodes(node.children, ul);
+                }
+            });
+        }
+
+        // --- ШАГИ 2 и 3 (РАСКРЫТИЕ И ПОИСК) ОСТАЮТСЯ БЕЗ ИЗМЕНЕНИЙ ---
+        document.querySelector('.container').addEventListener('click', (event) => {
+            if (event.target.classList.contains('toggle')) {
+                const nestedList = event.target.parentElement.querySelector('.nested');
+                if (nestedList) {
+                    const isExpanded = nestedList.classList.toggle('active');
+                    event.target.textContent = isExpanded ? '−' : '+';
+                }
+            }
+        });
+
+        function clearSearch() {
+            document.querySelectorAll('.highlight').forEach(el => el.classList.remove('highlight'));
+            document.querySelectorAll('.nested.active').forEach(el => {
+                el.classList.remove('active');
+                const toggle = el.parentElement.querySelector('.toggle');
+                if (toggle) toggle.textContent = '+';
+            });
+            searchResult.textContent = '';
+        }
+
+        function expandToNode(element) {
+            let parentLi = element.parentElement;
+            while (parentLi && !parentLi.classList.contains('container')) {
+                if (parentLi.tagName === 'UL' && parentLi.classList.contains('nested')) {
+                    if (!parentLi.classList.contains('active')) {
+                        parentLi.classList.add('active');
+                        const toggle = parentLi.parentElement.querySelector('.toggle');
+                        if (toggle) toggle.textContent = '−';
+                    }
+                }
+                parentLi = parentLi.parentElement;
+            }
+        }
+        
+        function performSearch() {
+            clearSearch();
+            const searchTerm = searchInput.value.trim().toLowerCase();
+            if (!searchTerm) return;
+
+            const matches = [];
+            structureData.forEach(item => {
+                const itemText = `${item.id} ${item.name}`.toLowerCase();
+                if (itemText.includes(searchTerm)) {
+                    matches.push(item.id);
+                }
+            });
+            
+            searchResult.textContent = `Найдено: ${matches.length}`;
+            searchResult.style.color = matches.length > 0 ? '#198754' : '#dc3545';
+            
+            matches.forEach(id => {
+                const elements = domNodeMap.get(id);
+                if (elements) {
+                    elements.forEach(li => {
+                        li.querySelector('.item-content').classList.add('highlight');
+                        expandToNode(li);
+                    });
+                }
+            });
+        }
+        
+        searchButton.addEventListener('click', performSearch);
+        resetButton.addEventListener('click', () => {
+            clearSearch();
+            searchInput.value = '';
+        });
+        searchInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                performSearch();
+            }
+        });
+
+        // --- Первоначальный запуск ---
+        buildTree();
+    });
+</script>
+
+</body>
+</html>

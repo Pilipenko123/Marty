@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
-const fixture = require('./fixtures/Generator_app.json');
+const fixture = require('../docs/kb-source/Generator_app.json');
 const { previewWorkbookImport, buildImportBundle } = require('../lib/kb-import.js');
 
 const preview = previewWorkbookImport(fixture, require('../lib/kb-uzntech-seed.json'));
