@@ -2481,6 +2481,54 @@ function createApi(store, opts = {}) {
         migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started',
         legacyCount: db.kbImportState && db.kbImportState.legacyCount || (db.kbLegacyMap || []).filter(row => row.migrationStatus !== 'migrated').length });
     }
+    if (pathname === '/api/kb/counters' && method === 'GET') {
+      if (kbRole !== 'admin') return E(403, 'Настройки генератора доступны только администратору КБ');
+      const counters = [];
+      for (const type of ['detail', 'assembly']) {
+        const meta = (db.kbCounters || {})[type];
+        if (!meta) { counters.push({ type, configured: false }); continue; }
+        const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
+        const current = control || meta;
+        const rollover = Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2);
+        const next = nextKbDesignation(current, rollover);
+        counters.push({ type, configured: true, group: current.group, sequence: current.sequence, groupIncrement: rollover,
+          nextIdentifier: next && next.designation, controlPresent: !!control,
+          metadata: { group: meta.group, sequence: meta.sequence, groupIncrement: meta.groupIncrement || db.kbCounters.groupIncrement || 2 } });
+      }
+      return J(200, { counters });
+    }
+    if (pathname === '/api/kb/counters' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Изменять настройки генератора может только администратор КБ');
+      const body = req.body || {}, type = String(body.type || '');
+      if (!['detail', 'assembly'].includes(type)) return E(400, 'Неизвестный тип счётчика');
+      if (body.confirm !== true) return E(400, 'Требуется отдельное подтверждение администратора');
+      const group = Number(body.group), sequence = Number(body.sequence), groupIncrement = Number(body.groupIncrement);
+      if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return E(400, 'Группа и последний номер должны быть целыми от 000 до 999');
+      if (!Number.isInteger(groupIncrement) || groupIncrement < 1 || groupIncrement > 99) return E(400, 'Шаг rollover должен быть целым числом от 1 до 99');
+      const meta = (db.kbCounters || {})[type];
+      if (!meta) return E(409, 'Исходный счётчик не настроен; сначала проверьте импорт книги');
+      const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
+      const current = control || meta;
+      const expected = body.expected || {};
+      if (expected.group !== current.group || expected.sequence !== current.sequence || expected.groupIncrement !== Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2)
+          || !!expected.controlPresent !== !!control) return E(409, 'Счётчик изменился после открытия формы. Обновите его и повторите.');
+      const currentPosition = Number(current.group) * 1000 + Number(current.sequence);
+      const nextPosition = group * 1000 + sequence;
+      if (nextPosition < currentPosition) return E(400, 'Нельзя отматывать счётчик назад; укажите текущее или более позднее значение');
+      const candidate = nextKbDesignation({ group, sequence }, groupIncrement);
+      if (!candidate) return E(400, 'Следующий номер выходит за пределы допустимой группы');
+      if ((db.kbItems || []).some(item => item.designation === candidate.designation)) return E(409, 'Следующее обозначение уже занято: ' + candidate.designation);
+      if (typeof store.setKbNumberState === 'function') {
+        const expectedControl = control ? { present: true, group: control.group, sequence: control.sequence, groupIncrement: control.groupIncrement } : { present: false };
+        const saved = await store.setKbNumberState(type, expectedControl, { group, sequence, groupIncrement });
+        if (!saved) return E(409, 'Счётчик одновременно изменился в другом экземпляре. Обновите настройки.');
+      }
+      const before = { group: current.group, sequence: current.sequence, groupIncrement: current.groupIncrement || meta.groupIncrement || 2 };
+      db.kbCounters[type] = Object.assign({}, meta, { prefix: 'ЦТНД.', group, sequence, groupIncrement, configurable: true, updatedAt: Date.now(), updatedBy: me.id });
+      kbAuditAdd(me.id, 'counter-update', null, before, { group, sequence, groupIncrement }, { type, nextIdentifier: candidate.designation });
+      kbRevisionBump(); save();
+      return J(200, { ok: true, type, current: db.kbCounters[type], nextIdentifier: candidate.designation });
+    }
     if (pathname === '/api/kb/items' && method === 'GET') {
       if (!['admin', 'editor', 'reader'].includes(kbRole)) return E(403, 'У вас нет доступа к КБ');
       const persisted = !!(db.kbItems && db.kbItems.length);
@@ -2536,8 +2584,8 @@ function createApi(store, opts = {}) {
       let reservation;
       try {
         reservation = typeof store.reserveKbNumber === 'function'
-          ? await store.reserveKbNumber(type, baseCounter, db.kbCounters.groupIncrement)
-          : nextKbDesignation(baseCounter, db.kbCounters.groupIncrement);
+          ? await store.reserveKbNumber(type, baseCounter, baseCounter.groupIncrement || db.kbCounters.groupIncrement)
+          : nextKbDesignation(baseCounter, baseCounter.groupIncrement || db.kbCounters.groupIncrement);
       } catch (error) { return E(409, error.message || 'Не удалось получить новый номер'); }
       if (!reservation) return E(409, 'Счётчик исчерпан или имеет неверный формат; обратитесь к администратору КБ');
       if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(reservation.designation)) return E(500, 'Счётчик выдал обозначение вне разрешённого формата');

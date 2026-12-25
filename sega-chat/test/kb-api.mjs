@@ -36,7 +36,7 @@ try {
   assert.ok(shellHtml.includes('href="kb-rbac.css"') && shellHtml.includes('id="kb-mem-pct"'), 'KB shell loads its role styles and visible server-storage meter');
   assert.ok(shellHtml.includes('>КБ</span>') && shellHtml.includes('id="kb-access-dialog"'), 'KB is named КБ and contains the role manager');
   assert.ok(shellHtml.includes('data-kb-view="registry"') && shellHtml.includes('data-kb-view="issues"') && shellHtml.includes('data-kb-view="audit"'), 'KB shell exposes the register, issues, and audit workspaces');
-  assert.ok(shellHtml.includes('id="kb-migration-trigger"'), 'KB shell exposes the admin-only controlled migration workflow');
+  assert.ok(shellHtml.includes('id="kb-migration-trigger"') && shellHtml.includes('data-kb-view="counters"'), 'KB shell exposes admin migration and counter settings');
   assert.ok(shellHtml.includes('Данные КБ загружаются и сохраняются на сервере SEGA-CHAT'), 'sidebar accurately describes server persistence instead of claiming local-only storage');
   const proof = hex(32);
   const credentials = { name: 'KB test admin', saltAuth: hex(16), authKey: hex(32), saltWrap: hex(16), wrappedKeyByPass: 'w:' + hex(32), codeProofSalt: hex(16), codeProof: proof, codeSalt: hex(16), wrappedKeyByCode: 'k:' + hex(32) };
@@ -96,10 +96,19 @@ try {
   assert.equal(generated.status, 201);
   assert.equal(generated.data.item.designation, 'ЦТНД.001.041', 'generator issues the next imported CTND designation on save');
   assert.deepEqual(generated.data.item.parentItemIds, [rootAssembly.id]);
+  const counters = await call('/api/kb/counters', {}, adminToken);
+  assert.equal(counters.status, 200);
+  const detailCounter = counters.data.counters.find(row => row.type === 'detail');
+  const counterUpdate = await call('/api/kb/counters', { method: 'POST', body: { type: 'detail', group: 1, sequence: 50, groupIncrement: 3, expected: { group: detailCounter.group, sequence: detailCounter.sequence, groupIncrement: detailCounter.groupIncrement, controlPresent: detailCounter.controlPresent }, confirm: true } }, adminToken);
+  assert.equal(counterUpdate.status, 200, 'KB admin can configure a monotonic counter position and rollover step');
+  assert.equal(counterUpdate.data.nextIdentifier, 'ЦТНД.001.051');
+  assert.equal((await call('/api/kb/counters', { method: 'POST', body: { type: 'detail', group: 1, sequence: 40, groupIncrement: 2, expected: { group: 1, sequence: 41, groupIncrement: 2, controlPresent: false }, confirm: true } }, adminToken)).status, 409, 'stale or backward counter edits are rejected');
+  const generatedAgain = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверка настройки счётчика', parentItemIds: [rootAssembly.id] } }, adminToken);
+  assert.equal(generatedAgain.data.item.designation, 'ЦТНД.001.051', 'generation uses the saved admin counter state');
 
   const registry = await call('/api/kb/items', {}, adminToken);
   assert.equal(registry.status, 200);
-  assert.equal(registry.data.items.length, 142, 'registry endpoint serves imported and generated cards');
+  assert.equal(registry.data.items.length, 143, 'registry endpoint serves imported and generated cards');
   const detail = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.023');
   const card = await call('/api/kb/items/' + encodeURIComponent(detail.id), {}, adminToken);
   assert.equal(card.status, 200);
@@ -170,6 +179,7 @@ try {
   assert.equal(readerSeed.data.role, 'reader');
   assert.equal((await call('/api/kb/items', {}, member.data.token)).status, 200, 'readers can browse the persisted registry');
   assert.equal((await call('/api/kb/audit', {}, member.data.token)).status, 403, 'readers cannot access the change log');
+  assert.equal((await call('/api/kb/counters', {}, member.data.token)).status, 403, 'readers cannot view or manage number counters');
   assert.equal((await call('/api/kb/migration/preview', { method: 'POST', body: {} }, member.data.token)).status, 403, 'readers cannot preview or apply migrations');
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'new' } }, member.data.token)).status, 403, 'readers cannot change issue state');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: 'reader edit' } }, member.data.token)).status, 403, 'readers cannot change cards');

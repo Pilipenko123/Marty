@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'sega.kbuzntech.structure.v1';
   const $ = id => document.getElementById(id);
-  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started' };
+  const state = { records: [], tree: null, opened: new Set(), query: '', role: null, userId: null, dataVersion: null, pendingWorkbook: null, pendingPreviewHash: null, serverIssues: [], view: 'tree', items: [], issues: [], audit: [], focusedItem: null, persisted: false, typeFilter: '', statusFilter: '', sortBy: 'designation', showClosedIssues: false, migrationPreview: null, migrationStatus: 'not-started', counters: [] };
   const storageKey = () => KEY + ':' + (state.userId || 'unknown') + ':' + (state.dataVersion || 'seed-v1');
 
   function esc(value) {
@@ -140,6 +140,18 @@
         return '<article class="kb-issue-card ' + (done ? 'done' : '') + '"><div><span class="kb-issue-tag">' + esc(issue.type) + ' · ' + esc(issue.status) + '</span><strong>' + esc(issue.designation || item.designation || 'Без обозначения') + '</strong><p>' + esc(issue.description || issue.text || 'Замечание структуры') + '</p>' + (issue.detectedAt ? '<small>Обнаружено: ' + esc(new Date(issue.detectedAt).toLocaleString('ru')) + '</small>' : '') + (issue.value ? '<small>Значение: ' + esc(issue.value) + '</small>' : '') + (issue.resolution ? '<blockquote>' + esc(issue.resolution) + '</blockquote>' : '') + '</div><div class="kb-issue-actions">' + (issue.itemId ? '<button class="kb-button secondary" data-kb-card="' + esc(issue.itemId) + '">Открыть карточку</button>' : '') + (canEdit ? '<button class="kb-button" data-kb-issue="' + esc(issue.id) + '" data-next-issue="' + (done ? 'new' : 'fixed') + '">' + (done ? 'Вернуть в работу' : 'Закрыть с комментарием') + '</button>' : '') + '</div></article>';
       }).join('') + '</div>' : '<div class="kb-empty">Открытых замечаний нет.</div>') + '</section>';
   }
+  function drawCounters() {
+    $('kb-stats').innerHTML = '<b>' + state.counters.length + '</b> типа генератора · только администратор КБ';
+    $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Счётчики генератора</h2><p>Позиция — последний использованный номер. Изменение можно только оставить прежним или продвинуть вперёд; каждый rollover настраивается отдельно для типа.</p></div></div>' +
+      (state.counters.length ? '<div class="kb-counter-grid">' + state.counters.map(counter => {
+        if (!counter.configured) return '<article class="kb-counter-card"><h3>' + esc(counter.type) + '</h3><p>Счётчик не настроен. Сначала администратор должен подтвердить импорт книги.</p></article>';
+        const mismatch = counter.controlPresent && (counter.group !== counter.metadata.group || counter.sequence !== counter.metadata.sequence || counter.groupIncrement !== counter.metadata.groupIncrement);
+        return '<article class="kb-counter-card"><h3>' + (counter.type === 'detail' ? 'Детали' : 'Сборочные единицы') + '</h3><p>Следующий номер: <code>' + esc(counter.nextIdentifier || 'недоступен') + '</code></p>' +
+          (mismatch ? '<p class="kb-counter-warning">Control-счётчик YDB отличается от метаданных. Значение control используется для выдачи; сохраните текущую позицию, чтобы синхронизировать метаданные.</p>' : '') +
+          '<div class="kb-counter-form"><label>Последняя группа<input id="kb-counter-group-' + esc(counter.type) + '" type="number" min="0" max="999" step="1" value="' + Number(counter.group) + '"></label><label>Последний номер<input id="kb-counter-sequence-' + esc(counter.type) + '" type="number" min="0" max="999" step="1" value="' + Number(counter.sequence) + '"></label><label>Переход группы (+N)<input id="kb-counter-rollover-' + esc(counter.type) + '" type="number" min="1" max="99" step="1" value="' + Number(counter.groupIncrement) + '"></label></div>' +
+          '<small>Источник: ' + (counter.controlPresent ? 'YDB control item' : 'метаданные импорта') + ' · валидация следующего номера выполняется сервером.</small><button type="button" class="kb-button" data-kb-counter-save="' + esc(counter.type) + '">Проверить и сохранить</button></article>';
+      }).join('') + '</div>' : '<div class="kb-empty">Счётчики не загружены.</div>') + '</section>';
+  }
   function drawMigration() {
     const preview = state.migrationPreview;
     if (!preview) { $('kb-tree').innerHTML = '<div class="kb-empty">Подготавливаю отчёт миграции…</div>'; return; }
@@ -166,6 +178,20 @@
         const newText = row.newValue == null ? '' : (typeof row.newValue === 'string' ? row.newValue : JSON.stringify(row.newValue));
         return '<article><time>' + esc(new Date(row.at).toLocaleString('ru')) + '</time><div><strong>' + esc(labels[row.action] || row.action) + '</strong><span>' + esc(row.userName || 'Участник') + (row.designation ? ' · ' + esc(row.designation) : '') + '</span>' + ((oldText || newText) ? '<small>Было: ' + esc(oldText || '—') + ' → стало: ' + esc(newText || '—') + '</small>' : '') + (row.details && row.details.issueType ? '<small>Замечание: ' + esc(row.details.issueType) + '</small>' : '') + '</div></article>';
       }).join('') + '</div>' : '<div class="kb-empty">В журнале пока нет действий.</div>') + '</section>';
+  }
+  async function saveCounter(type) {
+    const current = state.counters.find(row => row.type === type && row.configured);
+    if (!current) return;
+    const group = Number($('kb-counter-group-' + type).value), sequence = Number($('kb-counter-sequence-' + type).value), groupIncrement = Number($('kb-counter-rollover-' + type).value);
+    if (!window.confirm('Сохранить позицию счётчика ' + type + ' и шаг rollover +' + groupIncrement + '? Изменение попадёт в аудит.')) return;
+    try {
+      const result = await window.SEGA_KB_API('/api/kb/counters', { method: 'POST', body: {
+        type, group, sequence, groupIncrement, confirm: true,
+        expected: { group: current.group, sequence: current.sequence, groupIncrement: current.groupIncrement, controlPresent: current.controlPresent }
+      } });
+      setStatus('Настройки сохранены. Следующий номер: ' + result.nextIdentifier + '.');
+      await switchView('counters');
+    } catch (error) { setStatus(error.message || 'Не удалось сохранить счётчик', true); }
   }
   function drawCreateCard() {
     const parentOptions = state.items.filter(row => row.status !== 'archived' && row.status !== 'temporary' && row.type !== 'detail').map(row => '<option value="' + esc(row.id) + '">' + esc(row.designation + ' — ' + (row.name || 'Без наименования')) + '</option>').join('');
@@ -254,7 +280,8 @@
           try { saveRecords(rows); } catch (_) {}
         }
       } else {
-        await loadViewData();
+        if (view === 'counters') { const result = await window.SEGA_KB_API('/api/kb/counters'); state.counters = result.counters || []; }
+        else await loadViewData();
         if (view === 'audit') { const result = await window.SEGA_KB_API('/api/kb/audit'); state.audit = result.audit || []; }
       }
     } catch (error) { setStatus(error.message || 'Не удалось загрузить раздел', true); }
@@ -268,6 +295,7 @@
     if (state.view === 'registry') { drawRegistry(); return; }
     if (state.view === 'issues') { drawIssues(); return; }
     if (state.view === 'audit') { drawAudit(); return; }
+    if (state.view === 'counters') { drawCounters(); return; }
     if (state.view === 'migration') { drawMigration(); return; }
     if (!state.tree) return;
     const t = state.tree, query = state.query.trim(), matchSets = markMatchesAndAncestors(query);
@@ -321,6 +349,7 @@
       state.view = 'tree'; state.focusedItem = null;
       state.serverIssues = Array.isArray(payload.issues) ? payload.issues : [];
       document.querySelector('[data-kb-view="audit"]').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
+      document.querySelector('[data-kb-view="counters"]').classList.toggle('hidden', state.role !== 'admin');
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
       $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
@@ -486,7 +515,7 @@
       draw();
     });
     $('kb-tree').addEventListener('click', event => {
-      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify]');
+      const button = event.target.closest('[data-kb-toggle], [data-kb-import], [data-kb-import-apply], [data-kb-card], [data-kb-back], [data-kb-save-card], [data-kb-archive], [data-kb-issue], [data-kb-issue-filter], [data-kb-create], [data-kb-create-save], [data-kb-migration-apply], [data-kb-migration-verify], [data-kb-counter-save]');
       if (!button) return;
       if (button.hasAttribute('data-kb-import')) { $('kb-file').click(); return; }
       if (button.hasAttribute('data-kb-import-apply')) { applyWorkbook(); return; }
@@ -495,6 +524,7 @@
       if (button.hasAttribute('data-kb-create-save')) { createCard(); return; }
       if (button.hasAttribute('data-kb-migration-apply')) { applyMigration(); return; }
       if (button.hasAttribute('data-kb-migration-verify')) { verifyMigration(); return; }
+      if (button.hasAttribute('data-kb-counter-save')) { saveCounter(button.dataset.kbCounterSave); return; }
       if (button.hasAttribute('data-kb-back')) { state.focusedItem = null; state.view = 'registry'; switchView('registry'); return; }
       if (button.hasAttribute('data-kb-save-card')) { saveCard(button.dataset.kbSaveCard); return; }
       if (button.hasAttribute('data-kb-archive')) { toggleArchive(button.dataset.kbArchive, button.dataset.nextArchive); return; }
@@ -515,6 +545,7 @@
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-import-trigger').classList.toggle('hidden', state.role !== 'admin');
       $('kb-migration-trigger').classList.toggle('hidden', state.role !== 'admin');
+      document.querySelector('[data-kb-view="counters"]').classList.toggle('hidden', state.role !== 'admin');
       if (!state.role) { clearLocalData(); close(); state.pendingWorkbook = null; state.pendingPreviewHash = null; state.serverIssues = []; }
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') {

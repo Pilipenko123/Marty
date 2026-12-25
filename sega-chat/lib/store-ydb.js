@@ -635,6 +635,37 @@ function createYdbStore(opts = {}) {
       }
     },
     /** Distributed compare-and-swap counter. A cancelled form never calls this. */
+    async getKbNumberState(type) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const item = (await ydb.get(table, K('kbctl', 'counter-' + type))).Item;
+      if (!item) return null;
+      return { group: num(item.g), sequence: num(item.s), groupIncrement: num(item.r) || 2 };
+    },
+    async setKbNumberState(type, expected, next) {
+      if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
+      const key = K('kbctl', 'counter-' + type);
+      if (expected && expected.present) {
+        try {
+          await ydb.update(table, key, {
+            UpdateExpression: 'SET #g = :ng, #s = :ns, #r = :nr',
+            ConditionExpression: '#g = :g AND #s = :s AND #r = :r',
+            ExpressionAttributeNames: { '#g': 'g', '#s': 's', '#r': 'r' },
+            ExpressionAttributeValues: { ':g': N(expected.group), ':s': N(expected.sequence), ':r': N(expected.groupIncrement), ':ng': N(next.group), ':ns': N(next.sequence), ':nr': N(next.groupIncrement) }
+          });
+          return true;
+        } catch (error) {
+          if (error instanceof YdbError && error.conditionFailed) return false;
+          throw error;
+        }
+      }
+      try {
+        await ydb.put(table, { pk: S('kbctl'), sk: S('counter-' + type), g: N(next.group), s: N(next.sequence), r: N(next.groupIncrement) }, { ConditionExpression: 'attribute_not_exists(pk)' });
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
     async reserveKbNumber(type, initial, groupIncrement = 2) {
       if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
       const sk = 'counter-' + type;

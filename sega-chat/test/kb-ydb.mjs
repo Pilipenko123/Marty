@@ -18,6 +18,11 @@ try {
   assert.deepEqual(allocations.map(row => Number(row.designation.slice(-3))).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 41));
   const rollover = await first.reserveKbNumber('assembly', { group: 2, sequence: 999 }, 2);
   assert.equal(rollover.designation, 'ЦТНД.004.001', 'configured group rollover preserves the imported +2 rule');
+  assert.equal(await first.setKbNumberState('detail', { present: true, group: 1, sequence: 60, groupIncrement: 2 }, { group: 1, sequence: 70, groupIncrement: 3 }), true, 'administrator counter update succeeds against the expected revision');
+  assert.equal(await first.setKbNumberState('detail', { present: true, group: 1, sequence: 60, groupIncrement: 2 }, { group: 1, sequence: 90, groupIncrement: 2 }), false, 'stale admin counter update loses the compare-and-swap');
+  assert.deepEqual(await competing.getKbNumberState('detail'), { group: 1, sequence: 70, groupIncrement: 3 }, 'counter configuration persists across YDB store instances');
+  const reconfigured = await competing.reserveKbNumber('detail', { group: 1, sequence: 40 }, 2);
+  assert.equal(reconfigured.designation, 'ЦТНД.001.071', 'atomic generator follows admin-configured state and rollover');
   const db = await first.load();
   db.kbItems.push({ id: 'kbitem-a', designation: 'ЦТНД.001.001', name: 'Деталь', sourceRecord: { 'Номер': 'ЦТНД.001.001' } });
   db.kbUsages.push({ id: 'kbusage-a', childItemId: 'kbitem-a', parentItemId: 'kbitem-b' });
