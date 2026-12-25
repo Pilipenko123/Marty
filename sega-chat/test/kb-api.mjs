@@ -120,6 +120,23 @@ try {
   assert.equal((await call('/api/kb/issues/recheck/apply', { method: 'POST', body: { sourceHash: diagnosticsPreview.data.preview.sourceHash } }, adminToken)).status, 400, 'diagnostic reconciliation requires explicit confirmation');
 
   const rootAssembly = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.009');
+  const counterBeforeMain = (await call('/api/kb/counters', {}, adminToken)).data.counters.find(row => row.type === 'assembly');
+  assert.equal((await call('/api/kb/items', { method: 'POST', body: { kind: 'main', designation: 'ЦТНД.672661.1', type: 'assembly', name: 'Некорректное изделие', parentItemIds: [] } }, adminToken)).status, 400, 'main designation format is enforced by the server');
+  assert.equal((await call('/api/kb/items', { method: 'POST', body: { kind: 'main', designation: 'ЦТНД.672661.013', type: 'assembly', name: 'Дубликат существующей карточки', parentItemIds: [] } }, adminToken)).status, 409, 'main designation must be unique against existing register entries');
+  assert.equal((await call('/api/kb/items', { method: 'POST', body: { kind: 'main', designation: 'ЦТНД.672661.900', type: 'assembly', name: 'Не корневое изделие', parentItemIds: [rootAssembly.id] } }, adminToken)).status, 400, 'server refuses to create a main product with a parent');
+  const mainProduct = await call('/api/kb/items', { method: 'POST', body: { kind: 'main', designation: 'ЦТНД.672661.900', type: 'assembly', name: 'Проверочное основное изделие', driveUrl: 'https://drive.google.com/file/d/main-product', notes: 'Ручное обозначение', parentItemIds: [] } }, adminToken);
+  assert.equal(mainProduct.status, 201, 'editorial main product can be created with a manually supplied designation');
+  assert.equal(mainProduct.data.item.designation, 'ЦТНД.672661.900');
+  assert.deepEqual(mainProduct.data.item.parentItemIds, [], 'main product is a root with no parent links');
+  assert.equal((await call('/api/kb/items', { method: 'POST', body: { kind: 'main', designation: 'ЦТНД.672661.900', type: 'assembly', name: 'Повторное основное изделие', parentItemIds: [] } }, adminToken)).status, 409, 'manual designation uniqueness is enforced on subsequent creation');
+  const counterAfterMain = (await call('/api/kb/counters', {}, adminToken)).data.counters.find(row => row.type === 'assembly');
+  assert.equal(counterAfterMain.group, counterBeforeMain.group);
+  assert.equal(counterAfterMain.sequence, counterBeforeMain.sequence, 'main product creation does not advance or create a generator counter');
+  const mainCard = await call('/api/kb/items/' + encodeURIComponent(mainProduct.data.item.id), {}, adminToken);
+  assert.equal(mainCard.data.item.driveUrl, 'https://drive.google.com/file/d/main-product');
+  assert.equal(mainCard.data.item.notes, 'Ручное обозначение');
+  const storedMainProduct = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8')).kbItems.find(row => row.id === mainProduct.data.item.id);
+  assert.equal(storedMainProduct.sourceParent, '', 'root main product is stored without a parent designation');
   assert.equal((await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: '', parentItemIds: [] } }, adminToken)).status, 400, 'invalid generator forms are rejected before a number is allocated');
   const generated = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверочная новая деталь', parentItemIds: [rootAssembly.id] } }, adminToken);
   assert.equal(generated.status, 201);
@@ -147,7 +164,7 @@ try {
 
   const registry = await call('/api/kb/items', {}, adminToken);
   assert.equal(registry.status, 200);
-  assert.equal(registry.data.items.length, 144, 'registry endpoint serves imported and generated cards, including a rollover allocation');
+  assert.equal(registry.data.items.length, 145, 'registry endpoint serves imported, manually created main, and generated cards, including a rollover allocation');
   const detail = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.023');
   const card = await call('/api/kb/items/' + encodeURIComponent(detail.id), {}, adminToken);
   assert.equal(card.status, 200);
