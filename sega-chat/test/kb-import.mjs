@@ -50,5 +50,17 @@ assert.equal(bundle.counters.detail.groupIncrement, 2);
 assert.equal(bundle.items.find(row => row.designation === 'ЛЭУТ.002.081').sourceRecord['Применяемость'], 'нет');
 assert.ok(bundle.audit.some(row => row.action === 'import-rejected-self-usage'));
 assert.ok(bundle.audit.some(row => row.action === 'import-deduplicated-usage'));
+
+const syntheticPreviewFixture = require('./fixtures/kb-preview-synthetic.json');
+const syntheticPreview = previewWorkbookImport(syntheticPreviewFixture, []);
+assert.equal(syntheticPreview.summary.rows, 4);
+assert.equal(syntheticPreview.summary.duplicateDesignations, 0);
+assert.deepEqual(syntheticPreview.legacyMappings.map(row => row.status), ['ready']);
+assert.deepEqual(syntheticPreview.counters.map(row => row.nextIdentifier), ['ЦТНД.900.997', 'ЦТНД.901.997']);
+assert.ok(syntheticPreview.structureErrors.some(row => row.type === 'missing-parent'), 'demo fixture includes a synthetic issue for the live preview');
+assert.ok(syntheticPreview.rows.every(row => row.name.includes('DEMO ONLY')), 'live preview fixture contains no real KB item names');
+const syntheticBundle = buildImportBundle(syntheticPreview, 'preview-only', 5678);
+assert.equal(syntheticBundle.items.length, 4);
+assert.equal(syntheticBundle.issues.length, 2);
 assert.throws(() => previewWorkbookImport({ sheets: [] }), /STORY/);
-console.log('kb-import: complete workbook dry-run, migration candidates, field retention, and conflict detection passed');
+console.log('kb-import: complete workbook dry-run, migration candidates, field retention, conflicts, and synthetic preview fixture passed');
