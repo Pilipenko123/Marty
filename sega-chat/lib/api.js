@@ -24,6 +24,7 @@ const mussearch = require('./mussearch.js');   // pkg3-97: поиск треко
 const musstream = require('./musstream.js');   // pkg3-101: запасной путь звука — поток через сервер
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
+const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
 
 const MB = 1024 * 1024;
 
@@ -2410,6 +2411,13 @@ function createApi(store, opts = {}) {
     if (session && session.banned) return banError(session.banned);
     if (!session) return E(401, 'Нужен вход');
     const me = session.user;
+
+    // KB-UZNTECH first slice: initial structure is served only to an authenticated
+    // SEGA-CHAT member. It is source data, not a CAD/document file; no upload,
+    // preview, cache, or user file is written to server storage by this route.
+    if (pathname === '/api/kb/seed' && method === 'GET') {
+      return J(200, { rows: kbUzntechSeed });
+    }
 
     // --- pkg3-45: персональные приглашения (список, создание, отзыв) --------
     if (pathname === '/api/invites' && method === 'GET') {
