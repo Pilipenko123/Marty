@@ -187,16 +187,16 @@
   function drawMigration() {
     const preview = state.migrationPreview;
     if (!preview) { $('kb-tree').innerHTML = '<div class="kb-empty">Подготавливаю отчёт миграции…</div>'; return; }
-    const canApply = preview.canApply && preview.candidates.length > 0;
+    const canApply = preview.canApply;
     const verified = ['verified', 'verified-with-text-references'].includes(state.migrationStatus);
     $('kb-stats').innerHTML = '<b>' + preview.activeLegacyCount + '</b> старых обозначений в активных карточках · статус: <b>' + esc(state.migrationStatus) + '</b>';
-    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Замена текущих обозначений ЛЭУТ → ЦТНД</h2><p class="kb-import-warning">Это отдельное подтверждаемое действие над сохранёнными карточками: заменяется только начальный префикс в активных обозначениях и структурных родительских ссылках. ID карточек и связи сохраняются. Историческое исходное обозначение, исходная строка книги, заметки и другие текстовые упоминания остаются без изменения.</p>' +
-      '<p>Активных старых обозначений: <b>' + Number(preview.activeLegacyCount || 0) + '</b> · кандидатов: <b>' + preview.candidates.length + '</b> · связей в затронутом графе: <b>' + Number(preview.relationCount || 0) + '</b></p>' +
-      (preview.candidates.length ? '<h3>Предлагаемые изменения</h3><ul>' + preview.candidates.map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code> <span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'без конфликта' : 'КОНФЛИКТ — заблокировано') + '</span>' + (row.sourceRow ? '<small> · строка ' + Number(row.sourceRow) + '</small>' : '') + '</li>').join('') + '</ul>' : '<p>Новых активных обозначений ЛЭУТ не найдено.</p>') +
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Полная замена ЛЭУТ → ЦТНД во всех текстовых полях</h2><p class="kb-import-warning">Это отдельная необратимая операция: заменит каждое текстовое вхождение «ЛЭУТ» на «ЦТНД» во всех данных КБ, включая активные и архивные обозначения, исходные обозначения, связи-строки, заметки, сохранённые исходные записи книги, замечания и старый журнал. Исходные текстовые значения после этого не сохраняются. Служебные ID связей, карточек и аккаунтов останутся без изменения. Перед запуском скачайте JSON backup: он сохранит старый текст отдельно, но восстановление этого backup вернёт и старые вхождения.</p>' +
+      '<p>Активных старых обозначений: <b>' + Number(preview.activeLegacyCount || 0) + '</b> · архивных: <b>' + Number(preview.archivedLegacyCount || 0) + '</b> · полей с вхождением: <b>' + Number(preview.textReferenceCount || 0) + '</b> · повторов: <b>' + Number(preview.textOccurrenceCount || 0) + '</b> · связей: <b>' + Number(preview.relationCount || 0) + '</b></p>' +
+      (preview.candidates.length ? '<h3>Предлагаемые изменения</h3><ul>' + preview.candidates.map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code> <span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'без конфликта' : 'КОНФЛИКТ — заблокировано') + '</span>' + (row.archived ? '<small> · архивная карточка</small>' : '') + (row.sourceRow ? '<small> · строка ' + Number(row.sourceRow) + '</small>' : '') + '</li>').join('') + '</ul>' : '<p>Новых активных обозначений ЛЭУТ не найдено.</p>') +
       (preview.parentReferences.length ? '<h3>Заменяемые значения в нормализованных применяемостях: ' + preview.parentReferences.length + '</h3><ul>' + preview.parentReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ': <code>' + esc(ref.value) + '</code> → <code>' + esc(ref.newValue) + '</code></li>').join('') + '</ul>' : '') +
-      '<h3>Остаточные текстовые упоминания (не меняются автоматически)</h3>' + (preview.textReferences.length ? '<details><summary>Показать значения: ' + preview.textReferences.length + '</summary><ul>' + preview.textReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ' · ' + esc(ref.field) + ': ' + esc(ref.value) + '</li>').join('') + '</ul></details>' : '<p>В проверяемых текстовых полях упоминаний нет.</p>') +
-      (preview.residualTextReferences.length ? '<label class="kb-migration-ack"><input type="checkbox" id="kb-migration-ack"> Я проверил остаточные текстовые значения: они сохраняются без изменения; исходные Excel-записи остаются неизменными.</label>' : '') +
-      '<p class="kb-import-warning">' + (canApply ? 'Применение доступно только администратору и только для показанного hash. После применения потребуется отдельная повторная проверка активных данных.' : 'Применение заблокировано: нет активных кандидатов или найдены конфликты.') + '</p>' +
+      '<h3>Текстовые поля, которые будут переписаны</h3>' + (preview.textReferenceCount ? '<details><summary>Показать примеры (' + preview.textReferences.length + ' из ' + Number(preview.textReferenceCount) + ' полей)' + (preview.textReferencesTruncated ? '; ещё ' + Number(preview.textReferencesTruncated) : '') + '</summary><ul>' + preview.textReferences.map(ref => '<li>' + esc(ref.collection) + ' · ' + esc(ref.designation || ref.recordId || 'запись') + ' · ' + esc(ref.field) + ': ' + esc(ref.value) + '</li>').join('') + '</ul></details>' : '<p>Вхождений ЛЭУТ в текстовых полях не найдено.</p>') +
+      (preview.textReferenceCount ? '<label class="kb-migration-ack"><input type="checkbox" id="kb-migration-ack"> Я понимаю: будут переписаны также исходные записи, заметки и старый журнал; точные исходные текстовые значения восстановить будет нельзя.</label>' : '') +
+      '<p class="kb-import-warning">' + (canApply ? 'Применение доступно только администратору и только для показанного hash. Оно перепишет все текстовые поля; после применения потребуется отдельная повторная проверка.' : 'Применение заблокировано: нечего заменять или найдены конфликты целевых обозначений.') + '</p>' +
       (canApply && !verified ? '<button type="button" class="kb-button" data-kb-migration-apply>Подтвердить миграцию</button>' : '') +
       (!preview.activeLegacyCount && ['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(state.migrationStatus) && !verified ? '<button type="button" class="kb-button" data-kb-migration-verify>Подтвердить повторную проверку активных данных</button>' : '') +
       (verified ? '<p class="kb-import-ready">Повторная проверка подтверждена администратором. Статус: ' + esc(state.migrationStatus) + '.</p>' : '') + '</section>';
@@ -527,24 +527,23 @@
   async function applyMigration() {
     const preview = state.migrationPreview;
     if (!preview || !preview.canApply) return;
-    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
-    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Сначала просмотрите и явно подтвердите сохранение остаточных текстовых значений.', true); return; }
-    if (!window.confirm('Применить prefix-only миграцию ' + preview.candidates.length + ' активных обозначений? Сырые поля Excel останутся без изменений.')) return;
+    const acknowledgeTextReferences = !!(preview.textReferenceCount && $('kb-migration-ack').checked);
+    if (preview.textReferenceCount && !acknowledgeTextReferences) { setStatus('Подтвердите, что понимаете: исходные строки, заметки и старый журнал будут переписаны.', true); return; }
+    if (!window.confirm('Полностью заменить ЛЭУТ на ЦТНД в данных КБ? Будет переписано ' + Number(preview.textOccurrenceCount || 0) + ' текстовых вхождений, включая исходные записи и старый журнал. Исходные тексты восстановить будет нельзя. Продолжить?')) return;
     try {
       const result = await window.SEGA_KB_API('/api/kb/migration/apply', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
       state.migrationStatus = result.migrationStatus;
-      setStatus('Применено ' + result.changes.length + ' переименований; автоматическая отметка «завершено» не ставилась.');
+      setStatus('Заменены все текстовые вхождения ЛЭУТ → ЦТНД (' + Number(result.textOccurrencesRewritten || 0) + '). Теперь требуется отдельная повторная проверка.');
       await runMigrationPreview();
     } catch (error) { setStatus(error.message || 'Миграция не применена', true); }
   }
   async function verifyMigration() {
     const preview = state.migrationPreview;
     if (!preview || preview.activeLegacyCount !== 0) return;
-    const acknowledgeTextReferences = !!(preview.residualTextReferences.length && $('kb-migration-ack').checked);
-    if (preview.residualTextReferences.length && !acknowledgeTextReferences) { setStatus('Проверьте и подтвердите остаточные текстовые значения перед фиксацией проверки.', true); return; }
-    if (!window.confirm('Подтвердить повторную проверку активных обозначений и связей?')) return;
+    if (preview.textReferenceCount) { setStatus('Полная проверка нашла оставшиеся вхождения ЛЭУТ. Запустите миграцию ещё раз.', true); return; }
+    if (!window.confirm('Подтвердить повторную проверку всех текстовых полей КБ?')) return;
     try {
-      const result = await window.SEGA_KB_API('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true, acknowledgeTextReferences } });
+      const result = await window.SEGA_KB_API('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: preview.sourceHash, confirm: true } });
       state.migrationStatus = result.migrationStatus;
       setStatus('Повторная проверка записана в журнал. Статус: ' + result.migrationStatus + '.');
       await runMigrationPreview();

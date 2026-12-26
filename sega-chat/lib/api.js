@@ -35,7 +35,7 @@ const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-166';
+const BUILD = 'pkg3-167';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 const KB_RESTORE_MAX = 64 * MB;
@@ -2901,17 +2901,17 @@ function createApi(store, opts = {}) {
       if (body.confirm !== true || !body.sourceHash) return E(400, 'Требуется hash предварительного отчёта и явное подтверждение администратора');
       const preview = previewKbMigration(db);
       if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после preview. Запустите проверку повторно.');
-      if (!preview.candidates.length) return E(409, 'Нет активных старых обозначений для миграции');
+      if (!preview.canApply) return E(409, 'В базе не найдено текстовых значений или обозначений ЛЭУТ для замены');
       if (preview.collisions.length) return E(409, 'Миграция заблокирована: есть конфликты целевых обозначений');
-      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'В отчёте есть старые текстовые упоминания. Проверьте их и подтвердите, что они остаются без изменений.');
+      if (preview.textReferenceCount && body.acknowledgeTextReferences !== true) return E(400, 'В отчёте показаны текстовые поля, включая исходные записи. Отдельно подтвердите полную замену ЛЭУТ на ЦТНД.');
       try {
         const changes = applyKbMigration(db, preview, me.id);
-        for (const change of changes) {
-          const item = db.kbItems.find(row => row.id === change.itemId);
-          kbAuditAdd(me.id, 'migration-rename', item, change.oldIdentifier, change.newIdentifier, { rule: 'prefix-only ЛЭУТ. → ЦТНД.', sourceRow: item && item.sourceRow });
-        }
+        kbAuditAdd(me.id, 'migration-rewrite', null, '', '', {
+          rule: 'global-prefix-normalization', designationChanges: changes.length,
+          textOccurrencesRewritten: preview.textOccurrenceCount
+        });
         kbRevisionBump(); save();
-        return J(200, { ok: true, changes, migrationStatus: db.kbImportState.migrationStatus, rawSourcePreserved: true });
+        return J(200, { ok: true, changes, migrationStatus: db.kbImportState.migrationStatus, rawSourcePreserved: false, textOccurrencesRewritten: preview.textOccurrenceCount });
       } catch (error) { return E(409, error.message || 'Миграция не применена'); }
     }
     if (pathname === '/api/kb/migration/verify' && method === 'POST') {
@@ -2920,14 +2920,13 @@ function createApi(store, opts = {}) {
       if (body.confirm !== true || !body.sourceHash) return E(400, 'Для проверки нужен актуальный hash отчёта и подтверждение администратора');
       if (body.sourceHash !== preview.sourceHash) return E(409, 'Активные данные изменились после отчёта. Запустите проверку повторно.');
       if (!['applied-needs-verification', 'verified', 'verified-with-text-references'].includes(db.kbImportState && db.kbImportState.migrationStatus)) return E(409, 'Сначала администратор должен применить контролируемую миграцию');
-      if (preview.activeLegacyCount) return E(409, 'В активных карточках ещё остались старые обозначения; миграция не считается проверенной');
+      if (preview.candidates.length || preview.textReferenceCount) return E(409, 'В базе ещё остались обозначения или текстовые поля ЛЭУТ; полная замена не подтверждена');
       if (preview.collisions.length) return E(409, 'Проверка выявила конфликт обозначений');
-      if (preview.residualTextReferences.length && body.acknowledgeTextReferences !== true) return E(400, 'Проверьте остаточные текстовые упоминания и отдельно подтвердите их сохранение');
       const previous = db.kbImportState && db.kbImportState.migrationStatus || 'not-started';
       db.kbImportState = Object.assign({}, db.kbImportState || {}, {
-        migrationStatus: preview.residualTextReferences.length ? 'verified-with-text-references' : 'verified',
+        migrationStatus: 'verified',
         migrationVerifiedAt: Date.now(), migrationVerifiedBy: me.id,
-        migrationTextReferenceCount: preview.residualTextReferences.length, legacyCount: preview.activeLegacyCount
+        migrationTextReferenceCount: Number(db.kbImportState.migrationTextReferenceCount || 0), legacyCount: preview.activeLegacyCount
       });
       kbAuditAdd(me.id, 'migration-verify', null, previous, db.kbImportState.migrationStatus, { activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
       kbRevisionBump(); save();

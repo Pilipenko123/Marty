@@ -63,11 +63,16 @@ window.SEGA_KB_API = async (route, options = {}) => {
   if (route === '/api/kb/migration/preview') return { migrationStatus, preview: {
     sourceHash: 'migration-hash', canApply: !migrationApplied, activeLegacyCount: migrationApplied ? 0 : 1,
     relationCount: 1, candidates: migrationApplied ? [] : [{ oldIdentifier: 'ЛЭУТ.001.001', newIdentifier: 'ЦТНД.001.001', status: 'ready', sourceRow: 2 }],
-    collisions: [], parentReferences: [], textReferences: migrationApplied ? [] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }],
-    residualTextReferences: migrationApplied ? [{ designation: 'ЦТНД.001.001', field: 'notes', value: 'legacy note' }] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }]
+    collisions: [], parentReferences: [], textReferences: migrationApplied ? [] : [
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].notes', value: 'legacy note', occurrences: 1 },
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].sourceRecord.Номер', value: 'ЛЭУТ.001.001', occurrences: 1 }
+    ], residualTextReferences: migrationApplied ? [] : [
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].notes', value: 'legacy note', occurrences: 1 },
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].sourceRecord.Номер', value: 'ЛЭУТ.001.001', occurrences: 1 }
+    ], textReferenceCount: migrationApplied ? 0 : 2, textOccurrenceCount: migrationApplied ? 0 : 2, archivedLegacyCount: 0, textReferencesTruncated: 0
   } };
   if (route === '/api/kb/migration/apply' && options.method === 'POST') { migrationApplied = true; migrationStatus = 'applied-needs-verification'; return { changes: [{}], migrationStatus }; }
-  if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified-with-text-references'; return { migrationStatus }; }
+  if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified'; return { migrationStatus }; }
   if (route === '/api/kb/issues/recheck/preview') return { applied: false, preview: {
     sourceHash: 'issues-hash', summary: { findings: 1, changes: 1, create: 0, resolve: 1, reopen: 0, refresh: 0 },
     findings: [], changes: [{ action: 'resolve', finding: { designation: 'ЦТНД.001.005', type: 'missing-parent', description: 'Не найдена родительская сборка' } }], truncated: false
@@ -187,13 +192,14 @@ try {
 
   window.document.getElementById('kb-migration-trigger').click();
   await pause(); await pause();
-  assert.match(window.document.getElementById('kb-tree').textContent, /Замена текущих обозначений ЛЭУТ → ЦТНД/);
-  assert.match(window.document.getElementById('kb-tree').textContent, /исходная строка книги, заметки и другие текстовые упоминания остаются без изменения/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Полная замена ЛЭУТ → ЦТНД во всех текстовых полях/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Исходные текстовые значения после этого не сохраняются/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /исходные записи книги/);
   assert.match(window.document.getElementById('kb-tree').textContent, /ЛЭУТ\.001\.001/);
-  assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview asks for explicit acknowledgment of residual text');
+  assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview requires acknowledgment before rewriting original text');
   window.document.querySelector('[data-kb-migration-apply]').click();
   await pause();
-  assert.match(window.document.getElementById('kb-status').textContent, /подтвердите сохранение/);
+  assert.match(window.document.getElementById('kb-status').textContent, /Подтвердите, что понимаете/);
   assert.equal(requests.some(row => row.route === '/api/kb/migration/apply'), false, 'UI does not apply migration before the residual-text acknowledgment');
   window.document.getElementById('kb-migration-ack').checked = true;
   window.document.querySelector('[data-kb-migration-apply]').click();
@@ -202,8 +208,8 @@ try {
   assert.ok(migrationRequest, 'explicit confirmation submits the migration preview hash');
   assert.equal(migrationRequest.options.body.sourceHash, 'migration-hash');
   assert.equal(migrationRequest.options.body.acknowledgeTextReferences, true);
-  assert.equal(window.document.querySelector('[data-kb-migration-verify]') !== null, true, 'apply state exposes a separate verification action');
-  window.document.getElementById('kb-migration-ack').checked = true;
+  assert.equal(window.document.querySelector('[data-kb-migration-verify]') !== null, true, 'apply state exposes a separate verification action after the text was rewritten');
+  assert.equal(window.document.getElementById('kb-migration-ack'), null, 'no residual-text acknowledgment is shown after full replacement');
   window.document.querySelector('[data-kb-migration-verify]').click();
   await pause(); await pause(); await pause();
   assert.equal(migrationVerified, true, 'separate verification action calls the verify API');

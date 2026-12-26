@@ -117,13 +117,13 @@ try {
   const migratedCard = await call(coldBase, '/api/kb/items/' + encodeURIComponent(migratedCandidate.itemId), {}, token);
   assert.equal(migratedCard.status, 200);
   assert.equal(migratedCard.data.item.designation, migratedCandidate.newIdentifier);
-  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migratedCandidate.oldIdentifier, 'raw source row remains unchanged after restart');
+  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migratedCandidate.newIdentifier, 'full text migration rewrites the saved source row across cold start');
 
   const verify = await call(coldBase, '/api/kb/migration/verify', { method: 'POST', body: {
     sourceHash: postRestartPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true
   } }, token);
   assert.equal(verify.status, 200);
-  assert.equal(verify.data.migrationStatus, 'verified-with-text-references');
+  assert.equal(verify.data.migrationStatus, 'verified');
 
   await stopServer(server);
   server = null;
@@ -134,10 +134,10 @@ try {
   const relogin = await call(verifyBase, '/api/login', { method: 'POST', body: { name: creds.name, authKey: creds.authKey } });
   assert.equal(relogin.status, 200);
   const finalPreview = await call(verifyBase, '/api/kb/migration/preview', { method: 'POST', body: {} }, relogin.data.token);
-  assert.equal(finalPreview.data.migrationStatus, 'verified-with-text-references', 'verification status survives a second cold start');
+  assert.equal(finalPreview.data.migrationStatus, 'verified', 'verification status survives a second cold start');
   const audit = await call(verifyBase, '/api/kb/audit', {}, relogin.data.token);
   assert.equal(audit.status, 200);
-  assert.ok(audit.data.audit.some(row => row.action === 'migration-rename'));
+  assert.ok(audit.data.audit.some(row => row.action === 'migration-rewrite'));
   assert.ok(audit.data.audit.some(row => row.action === 'migration-verify'));
   assert.ok(audit.data.audit.some(row => row.action === 'issue-recheck'), 'diagnostic reconciliation audit survives YDB cold start');
 
@@ -203,7 +203,7 @@ try {
   assert.equal(afterRestoreCard.data.item.notes, savedCard.notes, 'restored KB snapshot persists across a YDB cold start');
   const afterRestoreAudit = await call(restoreColdBase, '/api/kb/audit', {}, afterRestoreLogin.data.token);
   assert.ok(afterRestoreAudit.data.audit.some(row => row.action === 'backup-restore'), 'YDB persists the full restore audit entry');
-  console.log('kb-ydb-migration: migration, diagnostics, card archive restore, full backup restore cold starts, source preservation, and audit persistence passed');
+  console.log('kb-ydb-migration: migration, diagnostics, archive/full backup restore cold starts, full-text replacement, and audit persistence passed');
 } finally {
   for (const child of children) await stopServer(child);
   await mock.close();

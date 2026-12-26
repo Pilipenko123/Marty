@@ -248,13 +248,17 @@ try {
   assert.equal(migrationApplied.data.migrationStatus, 'applied-needs-verification', 'applying is not considered completion');
   const migratedCard = await call('/api/kb/items/' + encodeURIComponent(migrationSample.itemId), {}, adminToken);
   assert.equal(migratedCard.data.item.designation, migrationSample.newIdentifier);
-  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migrationSample.oldIdentifier, 'immutable raw workbook designation survives migration');
+  assert.equal(migratedCard.data.item.sourceRecord['Номер'], migrationSample.newIdentifier, 'explicit full-text migration rewrites the saved workbook row');
+  assert.equal(migrationApplied.data.rawSourcePreserved, false);
+  assert.ok(migrationApplied.data.textOccurrencesRewritten > 0);
+  const migratedDb = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8'));
+  assert.doesNotMatch(JSON.stringify({ kbItems: migratedDb.kbItems, kbUsages: migratedDb.kbUsages, kbIssues: migratedDb.kbIssues, kbAudit: migratedDb.kbAudit, kbCounters: migratedDb.kbCounters, kbLegacyMap: migratedDb.kbLegacyMap, kbImportState: migratedDb.kbImportState }), /ЛЭУТ/i, 'confirmed full replacement removes the old prefix from all stored KB text');
   const afterMigrationPreview = await call('/api/kb/migration/preview', { method: 'POST', body: {} }, adminToken);
   assert.equal(afterMigrationPreview.data.preview.activeLegacyCount, 0, 'post-migration scan sees no active legacy designations');
-  assert.equal((await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: afterMigrationPreview.data.preview.sourceHash, confirm: true } }, adminToken)).status, 400, 'residual text requires explicit acknowledgment at final verification');
-  const migrationVerified = await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: afterMigrationPreview.data.preview.sourceHash, confirm: true, acknowledgeTextReferences: true } }, adminToken);
+  assert.equal(afterMigrationPreview.data.preview.textReferenceCount, 0, 'post-migration scan finds no remaining old-prefix strings in KB fields');
+  const migrationVerified = await call('/api/kb/migration/verify', { method: 'POST', body: { sourceHash: afterMigrationPreview.data.preview.sourceHash, confirm: true } }, adminToken);
   assert.equal(migrationVerified.status, 200);
-  assert.equal(migrationVerified.data.migrationStatus, 'verified-with-text-references', 'final status records that old text was reviewed and left intact');
+  assert.equal(migrationVerified.data.migrationStatus, 'verified', 'verification completes only after every KB text field is clean');
 
   const opened = await call('/api/admin/emergency-reg', { method: 'POST', body: { open: true } }, adminToken);
   assert.equal(opened.status, 200, 'existing emergency registration flow opens for test member');
