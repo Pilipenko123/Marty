@@ -9,6 +9,7 @@ const stream = require(ROOT + '/lib/musstream.js');
 const csp = serveStatic('/index.html', '').headers['Content-Security-Policy'];
 assert.match(csp, /media-src 'self' data: blob: https:/);
 assert.match(csp, /connect-src 'self'/);
+assert.match(csp, /frame-src https:\/\/drive\.google\.com/);
 assert(stream.hostOk(new URL('https://downloader.disk.yandex.ru/file')));
 assert(stream.hostOk(new URL('https://foo.yandex.net/file')));
 assert(!stream.hostOk(new URL('https://yandex.ru.evil.example/file')));

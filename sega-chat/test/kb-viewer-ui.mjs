@@ -19,11 +19,15 @@ const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-onl
 const { window } = dom;
 const requests = [];
 const exportDownloads = [];
+const copiedDriveLinks = [];
 let role = 'admin';
 let migrationStatus = 'not-started';
 let uiMainItem = null;
 let migrationApplied = false;
 let migrationVerified = false;
+let sourceApplied = false;
+let restoreApplied = false;
+const confirmMessages = [];
 const currentCounters = [
   { type: 'detail', configured: true, group: 1, sequence: 41, groupIncrement: 2, nextIdentifier: 'ЦТНД.001.042', controlPresent: false,
     metadata: { group: 1, sequence: 41, groupIncrement: 2 } },
@@ -32,27 +36,43 @@ const currentCounters = [
 window.SEGA_KB_GET_ROLE = () => role;
 window.SEGA_KB_GET_UID = () => 'ui-test-admin';
 window.SEGA_KB_GET_USAGE = () => ({ percent: 5, bytes: 5120, limit: 100000 });
-window.confirm = () => true;
+window.confirm = message => { confirmMessages.push(message); return true; };
+Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copiedDriveLinks.push(text); } } });
 window.URL.createObjectURL = () => 'blob:kb-export-test';
 window.URL.revokeObjectURL = () => {};
 window.HTMLAnchorElement.prototype.click = function () { exportDownloads.push(this.download); };
 window.SEGA_KB_API = async (route, options = {}) => {
   requests.push({ route, options });
   if (route.startsWith('/api/kb/export?format=')) {
-    const format = route.endsWith('csv') ? 'csv' : 'json';
+    const format = route.endsWith('csv') ? 'csv' : route.endsWith('xlsx') ? 'xlsx' : 'json';
     return { blob: async () => new window.Blob(['test export']), headers: { get: name => name.toLowerCase() === 'content-disposition' ? `attachment; filename="kb-uzntech-ui.${format}"` : null } };
   }
-  if (route === '/api/kb/seed') return { role, dataVersion: 'ui-test-v1', rows: [{ designation: 'ЦТНД.672661.001', name: 'Тестовое изделие', parent: '' }], issues: [] };
+  if (route === '/api/kb/seed') return { role, dataVersion: 'ui-test-v1', importStatus: sourceApplied || restoreApplied ? 'applied' : 'not-applied', rows: [{ designation: 'ЦТНД.672661.001', name: 'Тестовое изделие', parent: '' }], issues: [] };
+  if (route === '/api/kb/import/source-preview') return { applied: false, databaseState: { persistedItems: sourceApplied ? 141 : 0, sourceAlreadyApplied: sourceApplied }, preview: { sourceHash: 'project-source-hash', summary: { rows: 141, uniqueDesignations: 141, types: { detail: 39, assembly: 82, 'unknown/legacy': 20 }, structureErrors: 0 }, legacyMappings: [], counters: [{ sourceType: 'Деталь', nextIdentifier: 'ЦТНД.001.041' }, { sourceType: 'Сб. единица', nextIdentifier: 'ЦТНД.002.084' }], rollover: { groupIncrement: 2 }, duplicates: [], legacyTextMentions: [] } };
+  if (route === '/api/kb/import/source-apply' && options.method === 'POST') { sourceApplied = true; return { ok: true, alreadyApplied: false }; }
+  if (route === '/api/kb/restore/upload' && options.method === 'POST') {
+    const body = options.body || {};
+    if (body.step === 'init') return { id: 'kbrestore-ui-test-0001', chunkBytes: 256 * 1024, parts: body.parts };
+    if (body.step === 'chunk') return { ok: true, i: body.i };
+    if (body.step === 'preview') return { applied: false, sourceHash: 'restore-source-hash', targetHash: 'restore-target-hash', restoreHash: 'restore-plan-hash', summary: { backupItems: 141, currentItems: 1, usages: 20, issues: 4, auditRows: 3, counters: 2, legacyMappings: 3, roleAssignments: 1, exportedAt: '2026-11-12T00:00:00.000Z' } };
+    if (body.step === 'apply') { restoreApplied = true; return { summary: { restoredItems: 141 } }; }
+    if (body.step === 'cancel') return { ok: true };
+  }
   if (route === '/api/kb/counters' && !options.method) return { counters: currentCounters };
   if (route === '/api/kb/counters' && options.method === 'POST') return { nextIdentifier: 'ЦТНД.001.052' };
   if (route === '/api/kb/migration/preview') return { migrationStatus, preview: {
     sourceHash: 'migration-hash', canApply: !migrationApplied, activeLegacyCount: migrationApplied ? 0 : 1,
     relationCount: 1, candidates: migrationApplied ? [] : [{ oldIdentifier: 'ЛЭУТ.001.001', newIdentifier: 'ЦТНД.001.001', status: 'ready', sourceRow: 2 }],
-    collisions: [], parentReferences: [], textReferences: migrationApplied ? [] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }],
-    residualTextReferences: migrationApplied ? [{ designation: 'ЦТНД.001.001', field: 'notes', value: 'legacy note' }] : [{ designation: 'ЛЭУТ.001.001', field: 'notes', value: 'legacy note' }]
+    collisions: [], parentReferences: [], textReferences: migrationApplied ? [] : [
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].notes', value: 'legacy note', occurrences: 1 },
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].sourceRecord.Номер', value: 'ЛЭУТ.001.001', occurrences: 1 }
+    ], residualTextReferences: migrationApplied ? [] : [
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].notes', value: 'legacy note', occurrences: 1 },
+      { collection: 'kbItems', designation: 'ЛЭУТ.001.001', field: '[0].sourceRecord.Номер', value: 'ЛЭУТ.001.001', occurrences: 1 }
+    ], textReferenceCount: migrationApplied ? 0 : 2, textOccurrenceCount: migrationApplied ? 0 : 2, archivedLegacyCount: 0, textReferencesTruncated: 0
   } };
   if (route === '/api/kb/migration/apply' && options.method === 'POST') { migrationApplied = true; migrationStatus = 'applied-needs-verification'; return { changes: [{}], migrationStatus }; }
-  if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified-with-text-references'; return { migrationStatus }; }
+  if (route === '/api/kb/migration/verify' && options.method === 'POST') { migrationVerified = true; migrationStatus = 'verified'; return { migrationStatus }; }
   if (route === '/api/kb/issues/recheck/preview') return { applied: false, preview: {
     sourceHash: 'issues-hash', summary: { findings: 1, changes: 1, create: 0, resolve: 1, reopen: 0, refresh: 0 },
     findings: [], changes: [{ action: 'resolve', finding: { designation: 'ЦТНД.001.005', type: 'missing-parent', description: 'Не найдена родительская сборка' } }], truncated: false
@@ -77,13 +97,56 @@ try {
   window.document.getElementById('btn-kb-open').click();
   await pause(); await pause();
   assert.equal(window.document.getElementById('kb-workspace').classList.contains('hidden'), false, 'authorized user can open the KB workspace');
+  assert.match(window.document.getElementById('kb-status').textContent, /Ознакомительный просмотр/);
+  assert.match(window.document.getElementById('kb-status').textContent, /выбирать файл не нужно/);
+  assert.match(window.document.getElementById('kb-import-trigger').textContent, /свой JSON-файл/);
+  assert.match(window.document.getElementById('kb-import-trigger').title, /Не нужно выбирать файл/);
+  const sourceBootstrapButton = window.document.getElementById('kb-source-import-trigger');
+  assert.equal(sourceBootstrapButton.classList.contains('hidden'), false, 'admin sees a one-time bootstrap action using the built-in project source');
+  sourceBootstrapButton.click();
+  await pause(); await pause();
+  assert.match(window.document.querySelector('.kb-import-report').textContent, /141/);
+  assert.match(window.document.querySelector('.kb-import-report').textContent, /файл выбирать не нужно/);
+  assert.equal(requests.some(row => row.route === '/api/kb/import/source-preview'), true, 'admin can preview bundled source without a local file picker');
+  window.document.querySelector('[data-kb-import-apply]').click();
+  await pause(); await pause(); await pause();
+  assert.equal(sourceApplied, true, 'admin explicitly confirms writing the reviewed source to the server');
+  assert.match(confirmMessages.at(-1), /встроенный исходный реестр проекта/);
+  assert.match(confirmMessages.at(-1), /Заменить ЛЭУТ → ЦТНД/);
+  assert.equal(requests.find(row => row.route === '/api/kb/import/source-apply').options.body.sourceHash, 'project-source-hash');
+  assert.equal(sourceBootstrapButton.classList.contains('hidden'), true, 'completed bootstrap is removed from the normal admin workflow');
+  sourceBootstrapButton.click();
+  await pause(); await pause();
+  assert.match(window.document.querySelector('.kb-import-report').textContent, /сохранённых карточек — 141/);
+  assert.equal(window.document.querySelector('[data-kb-import-apply]').disabled, true, 'source bootstrap cannot be repeated over existing server cards');
+  assert.equal(requests.filter(row => row.route === '/api/kb/import/source-apply').length, 1, 'existing server records are never overwritten by another bootstrap apply');
   const jsonExportButton = window.document.getElementById('kb-export-json');
   const csvExportButton = window.document.getElementById('kb-export-csv');
+  const xlsxExportButton = window.document.getElementById('kb-export-xlsx');
   assert.equal(jsonExportButton.classList.contains('hidden'), false, 'admin sees the versioned JSON backup action');
   assert.equal(csvExportButton.classList.contains('hidden'), false, 'admin sees the CSV registry export action');
+  assert.equal(xlsxExportButton.classList.contains('hidden'), false, 'admin sees the native Excel register export action');
   jsonExportButton.click(); await pause(); await pause();
   csvExportButton.click(); await pause(); await pause();
-  assert.deepEqual(exportDownloads, ['kb-uzntech-ui.json', 'kb-uzntech-ui.csv'], 'UI downloads both export formats from the authenticated API');
+  xlsxExportButton.click(); await pause(); await pause();
+  assert.deepEqual(exportDownloads, ['kb-uzntech-ui.json', 'kb-uzntech-ui.csv', 'kb-uzntech-ui.xlsx'], 'UI downloads backup, CSV and native Excel register formats from the authenticated API');
+  const restoreTrigger = window.document.getElementById('kb-restore-trigger');
+  assert.equal(restoreTrigger.classList.contains('hidden'), false, 'only admins see the full backup restore action');
+  const restoreInput = window.document.getElementById('kb-restore-file');
+  const fakeBackupFile = { name: 'kb-uzntech-backup.json', size: 1, arrayBuffer: async () => Uint8Array.from([0x7b]).buffer };
+  Object.defineProperty(restoreInput, 'files', { configurable: true, value: [fakeBackupFile] });
+  restoreInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await pause(); await pause(); await pause();
+  assert.match(window.document.querySelector('.kb-restore-report').textContent, /Карточек: 141/);
+  assert.match(window.document.querySelector('.kb-restore-report').textContent, /чаты SEGA-CHAT не затрагиваются/);
+  window.document.querySelector('[data-kb-restore-apply]').click();
+  await pause(); await pause(); await pause(); await pause();
+  assert.equal(restoreApplied, true, 'UI sends a separately confirmed full backup restore request');
+  assert.match(confirmMessages.at(-1), /полное восстановление КБ из backup/);
+  const restoreRequest = requests.find(row => row.route === '/api/kb/restore/upload' && row.options.body.step === 'apply');
+  assert.equal(restoreRequest.options.body.confirm, true);
+  assert.equal(restoreRequest.options.body.restoreHash, 'restore-plan-hash');
+  assert.match(window.document.getElementById('kb-status').textContent, /Backup восстановлен: 141 карточек/);
   window.document.querySelector('[data-kb-view="registry"]').click();
   await pause(); await pause();
   assert.ok(window.document.querySelector('[data-kb-create-main]'), 'authorized editors have a distinct create-main-product action');
@@ -104,12 +167,19 @@ try {
     driveUrl: 'https://drive.google.com/file/d/ui-main', notes: 'создано вручную', parentItemIds: []
   }, 'UI submits current card fields and an explicit empty parent list');
   assert.match(window.document.getElementById('kb-status').textContent, /Создана карточка ЦТНД\.672661\.777/);
+  assert.equal(window.document.querySelector('.kb-drive-preview iframe').getAttribute('src'), 'https://drive.google.com/file/d/ui-main/preview', 'card offers a Drive PDF preview derived from the actual file id');
+  assert.equal(window.document.querySelector('.kb-drive-actions a').getAttribute('href'), 'https://drive.google.com/file/d/ui-main', 'open action preserves the real Drive URL');
+  window.document.querySelector('[data-kb-drive-copy]').click(); await pause();
+  assert.deepEqual(copiedDriveLinks, ['https://drive.google.com/file/d/ui-main'], 'copy action copies the actual Drive share URL');
+  window.document.querySelector('[data-kb-drive-share]').click(); await pause();
+  assert.deepEqual(copiedDriveLinks, ['https://drive.google.com/file/d/ui-main', 'https://drive.google.com/file/d/ui-main'], 'share action falls back to copying the real link where native sharing is unavailable');
   const countersTab = window.document.querySelector('[data-kb-view="counters"]');
   assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
   countersTab.click();
   await pause(); await pause();
   assert.match(window.document.getElementById('kb-tree').textContent, /Счётчики генератора/);
   assert.match(window.document.getElementById('kb-tree').textContent, /ЦТНД\.001\.042/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Для этого типа в сохранённом реестре нет настроенного счётчика/);
   assert.equal(window.document.getElementById('kb-counter-group-detail').value, '1');
   assert.equal(window.document.getElementById('kb-counter-sequence-detail').value, '41');
   assert.equal(window.document.getElementById('kb-counter-rollover-detail').value, '2');
@@ -122,11 +192,14 @@ try {
 
   window.document.getElementById('kb-migration-trigger').click();
   await pause(); await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /Полная замена ЛЭУТ → ЦТНД во всех текстовых полях/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Исходные текстовые значения после этого не сохраняются/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /исходные записи книги/);
   assert.match(window.document.getElementById('kb-tree').textContent, /ЛЭУТ\.001\.001/);
-  assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview asks for explicit acknowledgment of residual text');
+  assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview requires acknowledgment before rewriting original text');
   window.document.querySelector('[data-kb-migration-apply]').click();
   await pause();
-  assert.match(window.document.getElementById('kb-status').textContent, /подтвердите сохранение/);
+  assert.match(window.document.getElementById('kb-status').textContent, /Подтвердите, что понимаете/);
   assert.equal(requests.some(row => row.route === '/api/kb/migration/apply'), false, 'UI does not apply migration before the residual-text acknowledgment');
   window.document.getElementById('kb-migration-ack').checked = true;
   window.document.querySelector('[data-kb-migration-apply]').click();
@@ -135,8 +208,8 @@ try {
   assert.ok(migrationRequest, 'explicit confirmation submits the migration preview hash');
   assert.equal(migrationRequest.options.body.sourceHash, 'migration-hash');
   assert.equal(migrationRequest.options.body.acknowledgeTextReferences, true);
-  assert.equal(window.document.querySelector('[data-kb-migration-verify]') !== null, true, 'apply state exposes a separate verification action');
-  window.document.getElementById('kb-migration-ack').checked = true;
+  assert.equal(window.document.querySelector('[data-kb-migration-verify]') !== null, true, 'apply state exposes a separate verification action after the text was rewritten');
+  assert.equal(window.document.getElementById('kb-migration-ack'), null, 'no residual-text acknowledgment is shown after full replacement');
   window.document.querySelector('[data-kb-migration-verify]').click();
   await pause(); await pause(); await pause();
   assert.equal(migrationVerified, true, 'separate verification action calls the verify API');
@@ -160,8 +233,10 @@ try {
   window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
   assert.equal(countersTab.classList.contains('hidden'), true, 'counter settings tab is hidden after role downgrade');
   assert.equal(jsonExportButton.classList.contains('hidden'), true, 'reader does not see the full backup action');
+  assert.equal(restoreTrigger.classList.contains('hidden'), true, 'reader does not see the full backup restore action');
   assert.equal(csvExportButton.classList.contains('hidden'), true, 'reader does not see the CSV export action');
-  console.log('kb-viewer-ui: export, counter settings, migration and diagnostic rechecks, confirmations, and role gating passed');
+  assert.equal(xlsxExportButton.classList.contains('hidden'), true, 'reader does not see the Excel export action');
+  console.log('kb-viewer-ui: bundled-source bootstrap, export, counter settings, migration and diagnostic rechecks, confirmations, and role gating passed');
 } finally {
   dom.window.close();
 }
