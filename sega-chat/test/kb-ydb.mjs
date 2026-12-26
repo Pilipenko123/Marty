@@ -13,6 +13,11 @@ try {
   const competing = createYdbStore(options);
   await competing.open();
   assert.equal(await competing.reserveKbImport('hash-b', 5000), false, 'different import cannot race against the active lock');
+  assert.equal(await competing.reserveKbRestore('restore-hash', 5000), false, 'full restore uses the same distributed KB write lock as workbook import');
+  assert.equal(await first.releaseKbWriteLock('hash-a'), true, 'completed KB operations release the distributed writer lock');
+  assert.equal(await competing.reserveKbRestore('restore-hash', 5000), true, 'a later full restore can reserve the lock after release');
+  assert.equal(await first.reserveKbImport('hash-c', 5000), false, 'workbook import cannot race against a reserved full restore');
+  assert.equal(await competing.releaseKbWriteLock('restore:restore-hash'), true);
   const allocations = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? first : competing).reserveKbNumber('detail', { group: 1, sequence: 40 }, 2)));
   assert.equal(new Set(allocations.map(row => row.designation)).size, 20, 'concurrent YDB generator calls never reserve the same designation');
   assert.deepEqual(allocations.map(row => Number(row.designation.slice(-3))).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 41));

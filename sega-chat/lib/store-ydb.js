@@ -634,6 +634,21 @@ function createYdbStore(opts = {}) {
         throw error;
       }
     },
+    async reserveKbRestore(sourceHash, ttlMs = 120000) {
+      return store.reserveKbImport('restore:' + String(sourceHash || ''), ttlMs);
+    },
+    async releaseKbWriteLock(sourceHash) {
+      try {
+        await ydb.del(table, K('kbctl', 'import-lock'), {
+          ConditionExpression: '#hash = :hash',
+          ExpressionAttributeNames: { '#hash': 'hash' }, ExpressionAttributeValues: { ':hash': S(sourceHash) }
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
     /** Distributed compare-and-swap counter. A cancelled form never calls this. */
     async getKbNumberState(type) {
       if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');

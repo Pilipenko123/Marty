@@ -262,7 +262,7 @@ ok(!!csp, 'CSP приходит со страницей');
 ok(/script-src 'self' 'sha256-/.test(csp) && !/script-src[^;]*unsafe-inline/.test(csp),
   'скрипты: только свои и встроенные ПО ОТПЕЧАТКУ, без «unsafe-inline»');
 ok(/frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), 'вставку в рамку и плагины запрещает');
-ok(/default-src 'self'/.test(csp) && /connect-src 'self'/.test(csp), 'наружу ничего не тянем');
+ok(/default-src 'self'/.test(csp) && /connect-src 'self'/.test(csp) && /frame-src https:\/\/drive\.google\.com/.test(csp), 'сетевые запросы остаются same-origin; внешняя рамка разрешена только Google Drive preview');
 ok(h.get('x-frame-options') === 'DENY', 'X-Frame-Options: DENY');
 ok(/no-referrer/.test(String(h.get('referrer-policy') || '')), 'Referrer-Policy: no-referrer');
 ok(/camera=\(\)/.test(String(h.get('permissions-policy') || '')), 'Permissions-Policy закрывает камеру и микрофон');
@@ -320,7 +320,7 @@ ok(/SEGA_SMTP_INSECURE/.test(read('lib/smtp.js')) && /SEGA_SMTP_PLAIN/.test(read
 console.log('\n  8. Отметки выпуска');
 ok((/const BUILD = '([^']+)'/.exec(appJsText) || [])[1] === BUILD && /^pkg3-1\d\d$/.test(BUILD), `отметка выпуска одна (${BUILD})`);
 ok(((/const BUILD = '([^']+)'/.exec(read('lib/api.js')) || [])[1]) === BUILD, 'BUILD в lib/api.js тот же');
-ok((/const STATIC_CACHE = '([^']+)'/.exec(read('public/sw.js')) || [])[1] === 'sega-static-v160', 'кэш оформления поднят до v129');
+ok((/const STATIC_CACHE = '([^']+)'/.exec(read('public/sw.js')) || [])[1] === 'sega-static-v162', 'кэш оформления поднят до v129');
 ok(/\| pkg3-146 \|/.test(read('README.md')), 'в журнале README есть строка pkg3-146');
 ok(read('package.json').includes('node test/ui135.mjs'), 'тест ui135 включён в цепочку npm test');
 

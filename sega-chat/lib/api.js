@@ -25,20 +25,25 @@ const musstream = require('./musstream.js');   // pkg3-101: запасной п�
 const emoji = require('./emoji.js');         // pkg3-108: смайлы отдаёт наш сервер (копия в памяти)
 const qwenApi = require('./qwen.js'); // pkg3-160: серверный клиент Alibaba Cloud Model Studio
 const kbUzntechSeed = require('./kb-uzntech-seed.json'); // KB-UZNTECH: read-only seed, returned only after login
+const kbUzntechWorkbook = require('../docs/kb-source/Generator_app.json'); // bundled source register for one-time admin bootstrap
 const { previewWorkbookImport, buildImportBundle } = require('./kb-import'); // KB-UZNTECH: workbook dry-run and normalized import bundle
+const { buildRegisterWorkbook } = require('./kb-xlsx'); // KB-UZNTECH: native Excel register export without runtime dependencies
+const { prepareRestore: prepareKbRestore, applyRestore: applyKbRestore } = require('./kb-restore'); // KB-UZNTECH: validated, admin-confirmed full snapshot restore
 const { previewKbMigration, applyKbMigration } = require('./kb-migration');
 const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = require('./kb-diagnostics');
 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-163';
+const BUILD = 'pkg3-165';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
+const KB_RESTORE_MAX = 64 * MB;
+const KB_RESTORE_CHUNK = 256 * 1024;
 
 function createApi(store, opts = {}) {
   const qwenService = opts.qwen || qwenApi.createQwenService();
-  let kbImportApplying = false;
+  let kbImportApplying = false, kbLocalWriteLockOwner = null;
   const STORAGE_LIMIT = Number(opts.storageLimit || process.env.STORAGE_LIMIT || 250 * MB);
   // pkg3-141: 30 дней вместо 60. Украденная сессия не должна жить два месяца,
   // а человек, который заходит раз в отпуск, всё равно продлевает её входом.
@@ -2469,6 +2474,12 @@ function createApi(store, opts = {}) {
         response.headers['Cache-Control'] = 'no-store';
         return response;
       }
+      if (format === 'xlsx') {
+        const workbook = await buildRegisterWorkbook(db.kbItems || [], db.kbUsages || []);
+        const response = BIN(workbook, filename + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        response.headers['Cache-Control'] = 'no-store';
+        return response;
+      }
       if (format === 'csv') {
         const byId = new Map((db.kbItems || []).map(item => [item.id, item]));
         const parents = new Map();
@@ -2531,6 +2542,7 @@ function createApi(store, opts = {}) {
       })) : [];
       return J(200, { rows, issues, role: kbRole, dataVersion: (db.kbImportState && db.kbImportState.sourceHash || 'seed-v1') + ':' + (db.kbRevision || 0),
         migrationStatus: db.kbImportState && db.kbImportState.migrationStatus || 'not-started',
+        importStatus: db.kbImportState && db.kbImportState.status === 'applied' ? 'applied' : 'not-applied',
         legacyCount: db.kbImportState && db.kbImportState.legacyCount || (db.kbLegacyMap || []).filter(row => row.migrationStatus !== 'migrated').length });
     }
     if (pathname === '/api/kb/counters' && method === 'GET') {
@@ -2921,23 +2933,100 @@ function createApi(store, opts = {}) {
       kbRevisionBump(); save();
       return J(200, { ok: true, migrationStatus: db.kbImportState.migrationStatus, activeLegacyCount: preview.activeLegacyCount, textReferenceCount: preview.residualTextReferences.length });
     }
-    if (pathname === '/api/kb/import/preview' && method === 'POST') {
+    if (pathname === '/api/kb/restore/upload' && method === 'POST') {
+      if (kbRole !== 'admin') return E(403, 'Восстанавливать полную копию КБ может только администратор КБ');
+      const body = req.body || {}, step = String(body.step || '');
+      if (step === 'init') {
+        const size = Number(body.size), parts = Number(body.parts);
+        if (!Number.isSafeInteger(size) || size <= 0) return E(400, 'Файл резервной копии пуст или имеет неверный размер');
+        if (size > KB_RESTORE_MAX) return E(413, 'JSON backup больше допустимых 64 МБ');
+        const expectedParts = Math.ceil(size / KB_RESTORE_CHUNK);
+        if (!Number.isSafeInteger(parts) || parts !== expectedParts || parts > 256) return E(400, 'Неверное число частей файла восстановления');
+        const id = 'kbrestore-' + uid();
+        await store.putUpMeta(id, { kbRestore: 1, ownerId: me.id, size, parts, createdAt: Date.now(), expiresAt: Date.now() + 2 * 60 * 60 * 1000 });
+        return J(200, { id, chunkBytes: KB_RESTORE_CHUNK, parts });
+      }
+      const id = String(body.id || '');
+      if (!/^kbrestore-[A-Za-z0-9_-]{8,80}$/.test(id)) return E(400, 'Неверный идентификатор загрузки backup');
+      const meta = await store.getUpMeta(id);
+      if (!meta || meta.kbRestore !== 1 || meta.ownerId !== me.id) return E(404, 'Загрузка backup не найдена для этой учётной записи');
+      if (Number(meta.expiresAt) < Date.now()) { await store.delUp(id); return E(410, 'Загрузка backup устарела — выберите файл заново'); }
+      if (step === 'cancel') { await store.delUp(id); return J(200, { ok: true }); }
+      if (step === 'chunk') {
+        const index = Number(body.i), data = String(body.data || '');
+        if (!Number.isInteger(index) || index < 0 || index >= meta.parts || !data || data.length > Math.ceil(KB_RESTORE_CHUNK / 3) * 4 + 8) return E(400, 'Неверный номер или размер части backup');
+        const bytes = Buffer.from(data, 'base64');
+        const expectedBytes = Math.min(KB_RESTORE_CHUNK, meta.size - index * KB_RESTORE_CHUNK);
+        if (bytes.length !== expectedBytes || bytes.toString('base64') !== data) return E(400, 'Часть backup повреждена или имеет неожиданный размер');
+        await store.putUpPart('', id, index, data);
+        return J(200, { ok: true, i: index, bytes: bytes.length });
+      }
+      if (step !== 'preview' && step !== 'apply') return E(400, 'Неизвестный шаг восстановления КБ');
+      const chunks = [];
+      for (let i = 0; i < meta.parts; i++) {
+        const part = await store.getUpPart('', id, i);
+        if (!part) return E(400, 'Не все части backup получены — загрузка не применена');
+        chunks.push(Buffer.from(part, 'base64'));
+      }
+      const bytes = Buffer.concat(chunks);
+      if (bytes.length !== meta.size) return E(400, 'Размер собранного backup не совпадает с исходным файлом');
+      let backupFile;
+      try { backupFile = JSON.parse(bytes.toString('utf8')); }
+      catch (_) { return E(400, 'Файл не является корректным JSON backup'); }
+      const sourceHash = crypto.createHash('sha256').update(bytes).digest('hex');
+      let plan;
+      try { plan = prepareKbRestore(backupFile, db, me.id, sourceHash); }
+      catch (error) { return E(400, error.message || 'Структура backup недопустима'); }
+      if (step === 'preview') {
+        meta.sourceHash = sourceHash; meta.targetHash = plan.targetHash; meta.restoreHash = plan.restoreHash;
+        meta.previewedAt = Date.now();
+        await store.putUpMeta(id, meta);
+        return J(200, { applied: false, sourceHash, targetHash: plan.targetHash, restoreHash: plan.restoreHash, summary: plan.summary });
+      }
+      if (body.confirm !== true || !body.sourceHash || !body.targetHash || !body.restoreHash) return E(400, 'Для восстановления нужны свежий preview и отдельное подтверждение администратора');
+      if (meta.sourceHash !== sourceHash || String(body.sourceHash) !== sourceHash || meta.targetHash !== plan.targetHash || String(body.targetHash) !== plan.targetHash || meta.restoreHash !== plan.restoreHash || String(body.restoreHash) !== plan.restoreHash) {
+        return E(409, 'Backup или серверные данные изменились после preview. Повторите проверку перед восстановлением.');
+      }
+      if (store.name === 'ydb') {
+        const reserve = store.reserveKbRestore || store.reserveKbImport;
+        if (typeof reserve !== 'function' || !await reserve.call(store, plan.restoreHash)) return E(409, 'Другая операция КБ выполняется на сервере. Повторите после её завершения.');
+        req.kbReleaseDistributedLock = true;
+        req.kbDistributedLockHash = 'restore:' + plan.restoreHash;
+      } else {
+        if (kbImportApplying) return E(409, 'Другая операция КБ выполняется. Повторите позже.');
+        kbImportApplying = true;
+        kbLocalWriteLockOwner = req.kbOperationToken;
+      }
+      const result = applyKbRestore(plan, db, me.id);
+      save();
+      req.kbForceFlush = true;
+      return J(200, { ok: true, summary: result, preserved: { messengerAccounts: true, chats: true, sessions: true }, currentAdminRetained: true });
+    }
+    if (['/api/kb/import/preview', '/api/kb/import/source-preview'].includes(pathname) && method === 'POST') {
       if (kbRole !== 'admin') return E(403, 'Предварительный импорт доступен только администратору КБ');
       try {
-        const workbook = (req.body || {}).workbook;
-        if (!workbook) return E(400, 'Передайте JSON-книгу в поле workbook');
+        const body = req.body || {};
+        const bundledSource = pathname === '/api/kb/import/source-preview';
+        const workbook = bundledSource ? kbUzntechWorkbook : body.workbook;
+        if (!workbook) return E(400, bundledSource ? 'Встроенный источник реестра недоступен' : 'Передайте JSON-книгу в поле workbook');
         const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
         delete preview.rows; // do not echo the whole source file back through the serverless response
-        return J(200, { preview, applied: false });
+        const databaseState = bundledSource ? {
+          persistedItems: (db.kbItems || []).length,
+          sourceAlreadyApplied: !!(db.kbImportState && db.kbImportState.status === 'applied' && db.kbImportState.sourceHash === preview.sourceHash)
+        } : undefined;
+        return J(200, { preview, applied: false, ...(databaseState ? { databaseState } : {}) });
       } catch (error) {
         return E(400, error.message || 'Не удалось проверить JSON-книгу');
       }
     }
-    if (pathname === '/api/kb/import/apply' && method === 'POST') {
+    if (['/api/kb/import/apply', '/api/kb/import/source-apply'].includes(pathname) && method === 'POST') {
       if (kbRole !== 'admin') return E(403, 'Импорт в КБ доступен только администратору КБ');
       try {
-        const body = req.body || {}, workbook = body.workbook;
-        if (!workbook || !body.confirm || !body.sourceHash) return E(400, 'Для импорта нужны JSON-книга и отдельное подтверждение администратора');
+        const body = req.body || {};
+        const bundledSource = pathname === '/api/kb/import/source-apply';
+        const workbook = bundledSource ? kbUzntechWorkbook : body.workbook;
+        if (!workbook || body.confirm !== true || !body.sourceHash) return E(400, 'Для импорта нужны источник, hash предварительной проверки и отдельное подтверждение администратора');
         const preview = previewWorkbookImport(workbook, db.kbItems && db.kbItems.length ? db.kbItems : kbUzntechSeed);
         if (String(body.sourceHash) !== preview.sourceHash) return E(409, 'Книга изменилась после предварительной проверки. Запустите проверку ещё раз.');
         if (db.kbImportState && db.kbImportState.status === 'applied' && db.kbImportState.sourceHash === preview.sourceHash) {
@@ -2953,17 +3042,19 @@ function createApi(store, opts = {}) {
           if (typeof store.reserveKbImport !== 'function' || !await store.reserveKbImport(preview.sourceHash)) {
             return E(409, 'Импорт уже выполняется в другом экземпляре сервера. Повторите после завершения проверки.');
           }
+          req.kbReleaseDistributedLock = true;
+          req.kbDistributedLockHash = preview.sourceHash;
         } else {
           if (kbImportApplying) return E(409, 'Импорт уже выполняется. Повторите после его завершения.');
           kbImportApplying = true;
+          kbLocalWriteLockOwner = req.kbOperationToken;
         }
         const mergeById = (existing, incoming) => {
           const result = new Map((existing || []).map(row => [row.id, row]));
           for (const row of incoming || []) if (!result.has(row.id)) result.set(row.id, row);
           return [...result.values()];
         };
-        try {
-          db.kbItems = mergeById(existingItems, bundle.items);
+        db.kbItems = mergeById(existingItems, bundle.items);
           db.kbUsages = mergeById(db.kbUsages, bundle.usages);
           db.kbIssues = mergeById(db.kbIssues, bundle.issues);
           db.kbAudit = mergeById(db.kbAudit, bundle.audit).slice(-5000);
@@ -2972,9 +3063,6 @@ function createApi(store, opts = {}) {
           db.kbImportState = bundle.importState;
           kbRevisionBump(); save();
           return J(200, { ok: true, alreadyApplied: false, importState: db.kbImportState, summary: preview.summary });
-        } finally {
-          if (store.name !== 'ydb') kbImportApplying = false;
-        }
       } catch (error) {
         return E(400, error.message || 'Не удалось применить импорт');
       }
@@ -6214,6 +6302,17 @@ function createApi(store, opts = {}) {
 
   // ------------------------------------------------------------- точка входа
   async function handle(req) {
+    req.kbOperationToken = uid();
+    const releaseKbLock = async () => {
+      if (kbLocalWriteLockOwner && kbLocalWriteLockOwner === req.kbOperationToken) {
+        kbLocalWriteLockOwner = null; kbImportApplying = false;
+      }
+      if (req.kbReleaseDistributedLock && typeof store.releaseKbWriteLock === 'function') {
+        req.kbReleaseDistributedLock = false;
+        try { await store.releaseKbWriteLock(req.kbDistributedLockHash); }
+        catch (error) { console.error('[kb] failed to release distributed write lock:', error && error.message || error); }
+      }
+    };
     // pkg3-84: в фоновом режиме флажок принадлежит волне сохранения —
     // запрос его не сбрасывает, иначе изменение могло бы потеряться
     if (!BG_FLUSH) dirty = false;
@@ -6223,21 +6322,20 @@ function createApi(store, opts = {}) {
     try {
       out = await api(req);
     } catch (e) {
+      await releaseKbLock();
       if (e && e.statusCode) return { status: e.statusCode, json: { error: e.message } };
       throw e;
     }
-    if (dirty || store.dirty) {
-      if (BG_FLUSH) {
-        // pkg3-84: ответ не держим — изменения подберёт фоновая волна
-        // (на выходе службу дожмёт синхронный финальный сброс)
-      } else {
-        try {
-          await store.flush(db);
-        } catch (e) {
-          return { status: 503, json: { error: 'Не удалось сохранить данные: ' + e.message } };
-        }
+    if (req.kbForceFlush) {
+      try { await store.flush(db); }
+      catch (e) { await releaseKbLock(); return { status: 503, json: { error: 'Не удалось надёжно сохранить восстановленный backup: ' + e.message } }; }
+    } else if (dirty || store.dirty) {
+      if (!BG_FLUSH) {
+        try { await store.flush(db); }
+        catch (e) { await releaseKbLock(); return { status: 503, json: { error: 'Не удалось сохранить данные: ' + e.message } }; }
       }
     }
+    await releaseKbLock();
     return out;
   }
 

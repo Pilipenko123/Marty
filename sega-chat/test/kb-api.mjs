@@ -48,12 +48,14 @@ try {
   assert.equal(seed.data.role, 'admin', 'first project administrator is the initial KB administrator');
   assert.equal(seed.data.rows.length, 141);
   assert.equal(seed.data.rows[0].id, 'ЦТНД.672661.013');
+  assert.equal(seed.data.importStatus, 'not-applied', 'bundled source bootstrap is advertised only before persisted import');
   const beforePreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
-  const importPreview = await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, adminToken);
+  const importPreview = await call('/api/kb/import/source-preview', { method: 'POST', body: {} }, adminToken);
   const afterPreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
   assert.equal(afterPreview, beforePreview, 'dry-run endpoint does not write to the database');
-  assert.equal(importPreview.status, 200, 'KB admin can request a non-mutating workbook import preview');
+  assert.equal(importPreview.status, 200, 'KB admin can request a non-mutating preview of the bundled project register without uploading a file');
   assert.equal(importPreview.data.applied, false, 'preview does not apply or alter imported data');
+  assert.deepEqual(importPreview.data.databaseState, { persistedItems: 0, sourceAlreadyApplied: false }, 'source preview reports persisted server state instead of assuming the database is empty');
   assert.equal(importPreview.data.preview.summary.rows, 141, 'preview reads all STORY rows from the full workbook JSON');
   assert.equal(importPreview.data.preview.summary.filenameFormulas, 64, 'preview preserves formula-derived file names');
   assert.equal('rows' in importPreview.data.preview, false, 'serverless preview does not echo the full workbook payload');
@@ -63,17 +65,23 @@ try {
     ['ЛЭУТ.002.083 ГЧ', 'ЦТНД.002.083 ГЧ', 'ready']
   ], 'prefix migration candidates preserve each suffix and are collision-checked');
   assert.deepEqual(importPreview.data.preview.counters.map(x => x.nextIdentifier), ['ЦТНД.001.041', 'ЦТНД.002.084']);
-  assert.equal((await call('/api/kb/import/preview', { method: 'POST', body: { workbook: workbookFixture } }, 'not-a-token')).status, 401);
-  const badConfirm = await call('/api/kb/import/apply', { method: 'POST', body: { workbook: workbookFixture, sourceHash: 'wrong', confirm: true } }, adminToken);
-  assert.equal(badConfirm.status, 409, 'changed source hash cannot bypass the prior preview');
-  const applied = await call('/api/kb/import/apply', { method: 'POST', body: { workbook: workbookFixture, sourceHash: importPreview.data.preview.sourceHash, confirm: true } }, adminToken);
-  assert.equal(applied.status, 200, 'admin can explicitly apply the reviewed import');
+  assert.equal((await call('/api/kb/import/source-preview', { method: 'POST', body: {} }, 'not-a-token')).status, 401);
+  assert.equal((await call('/api/kb/import/source-preview', { method: 'POST', body: {} })).status, 401, 'bundled source preview still requires an authenticated administrator session');
+  const badConfirm = await call('/api/kb/import/source-apply', { method: 'POST', body: { sourceHash: importPreview.data.preview.sourceHash } }, adminToken);
+  assert.equal(badConfirm.status, 400, 'bundled-source apply requires a separate explicit administrator confirmation');
+  const badHash = await call('/api/kb/import/source-apply', { method: 'POST', body: { sourceHash: 'wrong', confirm: true } }, adminToken);
+  assert.equal(badHash.status, 409, 'changed source hash cannot bypass the prior preview');
+  const applied = await call('/api/kb/import/source-apply', { method: 'POST', body: { sourceHash: importPreview.data.preview.sourceHash, confirm: true } }, adminToken);
+  assert.equal(applied.status, 200, 'admin can explicitly apply the reviewed bundled project source');
   assert.equal(applied.data.importState.status, 'applied');
   assert.equal(applied.data.summary.rows, 141);
-  const appliedAgain = await call('/api/kb/import/apply', { method: 'POST', body: { workbook: workbookFixture, sourceHash: importPreview.data.preview.sourceHash, confirm: true } }, adminToken);
+  const appliedSourcePreview = await call('/api/kb/import/source-preview', { method: 'POST', body: {} }, adminToken);
+  assert.deepEqual(appliedSourcePreview.data.databaseState, { persistedItems: 141, sourceAlreadyApplied: true }, 'repeat preview reports live persisted items and completed source application');
+  const appliedAgain = await call('/api/kb/import/source-apply', { method: 'POST', body: { sourceHash: importPreview.data.preview.sourceHash, confirm: true } }, adminToken);
   assert.equal(appliedAgain.data.alreadyApplied, true, 'same workbook import is idempotent');
   const postImportSeed = await call('/api/kb/seed', {}, adminToken);
   assert.equal(postImportSeed.data.rows.length, 141);
+  assert.equal(postImportSeed.data.importStatus, 'applied', 'server reports the source bootstrap as one-time and completed');
   assert.equal(postImportSeed.data.rows[0].designation, 'ЦТНД.672661.013');
   assert.notEqual(postImportSeed.data.dataVersion, 'seed-v1');
   assert.equal(postImportSeed.data.rows.find(row => row.designation === 'ЦТНД.001.010').parent, 'ЦТНД.002.005, ЦТНД.002.006', 'API builds tree parents from normalized, de-duplicated links');
@@ -105,6 +113,11 @@ try {
   const csvExport = csvExportBytes.toString('utf8');
   assert.deepEqual([...csvExportBytes.subarray(0, 3)], [0xEF, 0xBB, 0xBF], 'CSV starts with UTF-8 BOM for Excel-compatible Cyrillic');
   assert.ok(csvExport.includes('Исходная запись JSON') && csvExport.includes('ЦТНД.672661.013'));
+  const xlsxExportResponse = await fetch(base + '/api/kb/export?format=xlsx', { headers: { Authorization: 'Bearer ' + adminToken } });
+  assert.equal(xlsxExportResponse.status, 200, 'admin can download a native Excel register');
+  assert.equal(xlsxExportResponse.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  assert.match(xlsxExportResponse.headers.get('content-disposition') || '', /attachment; filename="kb-uzntech-.*\.xlsx/);
+  assert.deepEqual([...Buffer.from(await xlsxExportResponse.arrayBuffer()).subarray(0, 2)], [0x50, 0x4b], 'Excel export is a real OpenXML ZIP workbook');
   assert.equal(importedDb.kbItems.length, 141, 'full item cards persist in the existing file database');
   assert.equal(importedDb.kbLegacyMap.length, 3, 'prefix-only migration candidates are recorded without applying them');
   assert.equal(importedDb.kbCounters.detail.prefix, 'ЦТНД.', 'imported generator counter is configured to issue CTND');
@@ -258,6 +271,7 @@ try {
   assert.equal((await call('/api/kb/counters', {}, member.data.token)).status, 403, 'readers cannot view or manage number counters');
   assert.equal((await call('/api/kb/migration/preview', { method: 'POST', body: {} }, member.data.token)).status, 403, 'readers cannot preview or apply migrations');
   assert.equal((await call('/api/kb/export?format=json', {}, member.data.token)).status, 403, 'readers cannot download full data exports');
+  assert.equal((await call('/api/kb/export?format=xlsx', {}, member.data.token)).status, 403, 'readers cannot download native Excel register exports');
   assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'editor' } }, adminToken)).status, 200);
   assert.equal((await call('/api/kb/issues/recheck/preview', { method: 'POST', body: {} }, member.data.token)).status, 200, 'editors can run read-only diagnostic previews');
   assert.equal((await call('/api/kb/export?format=json', {}, member.data.token)).status, 200, 'editors can download the authorized full export');
@@ -265,6 +279,9 @@ try {
   assert.equal(editorCsv.status, 200, 'editors can download the authorized spreadsheet export');
   assert.equal(editorCsv.headers.get('cache-control'), 'no-store', 'editor CSV exports are not cached');
   assert.deepEqual([...Buffer.from(await editorCsv.arrayBuffer()).subarray(0, 3)], [0xEF, 0xBB, 0xBF], 'editor CSV export retains its UTF-8 BOM');
+  const editorXlsx = await fetch(base + '/api/kb/export?format=xlsx', { headers: { Authorization: 'Bearer ' + member.data.token } });
+  assert.equal(editorXlsx.status, 200, 'editors can download native Excel register exports');
+  assert.equal(editorXlsx.headers.get('cache-control'), 'no-store');
   assert.equal((await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: 'reader' } }, adminToken)).status, 200);
   assert.equal((await call('/api/kb/issues/' + encodeURIComponent(issue.id), { method: 'PATCH', body: { status: 'new' } }, member.data.token)).status, 403, 'readers cannot change issue state');
   assert.equal((await call('/api/kb/items/' + encodeURIComponent(detail.id), { method: 'PATCH', body: { notes: 'reader edit' } }, member.data.token)).status, 403, 'readers cannot change cards');
@@ -279,9 +296,47 @@ try {
   const revoke = await call('/api/kb/access', { method: 'POST', body: { userId: member.data.user.id, role: '' } }, adminToken);
   assert.equal(revoke.status, 200, 'KB administrator can revoke a member role');
   assert.equal((await call('/api/kb/seed', {}, member.data.token)).status, 403, 'revoked member cannot reuse the protected API');
-  console.log('kb-api: session-gated seed, explicit roles, revocation, and last-admin guard passed');
+  assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'init', size: 10, parts: 1 } }, member.data.token)).status, 403, 'only a current KB administrator can start a full backup restore');
+  const beforeRestore = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8'));
+  const restoreBytes = Buffer.from(JSON.stringify(jsonExport), 'utf8');
+  const restoreParts = Math.ceil(restoreBytes.length / (256 * 1024));
+  const restoreInit = await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'init', size: restoreBytes.length, parts: restoreParts } }, adminToken);
+  assert.equal(restoreInit.status, 200, 'admin can begin a chunked JSON backup restore upload');
+  const restoreId = restoreInit.data.id;
+  assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'preview', id: restoreId } }, adminToken)).status, 400, 'restore preview refuses a partial upload');
+  for (let i = 0; i < restoreParts; i++) {
+    const chunk = restoreBytes.subarray(i * 256 * 1024, Math.min(restoreBytes.length, (i + 1) * 256 * 1024));
+    assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'chunk', id: restoreId, i, data: chunk.toString('base64') } }, adminToken)).status, 200);
+  }
+  const restorePreview = await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'preview', id: restoreId } }, adminToken);
+  assert.equal(restorePreview.status, 200, 'complete JSON backup gets a read-only restore preview');
+  assert.equal(restorePreview.data.summary.backupItems, 141);
+  assert.ok(restorePreview.data.summary.currentItems > 141, 'preview explicitly reports that restore will replace the current larger registry');
+  assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8')).kbItems), JSON.stringify(beforeRestore.kbItems), 'restore preview does not alter server data');
+  assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'apply', id: restoreId, sourceHash: restorePreview.data.sourceHash, targetHash: restorePreview.data.targetHash, restoreHash: restorePreview.data.restoreHash } }, adminToken)).status, 400, 'full restore requires a separate explicit confirmation');
+  assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'apply', id: restoreId, sourceHash: restorePreview.data.sourceHash, targetHash: 'stale', restoreHash: restorePreview.data.restoreHash, confirm: true } }, adminToken)).status, 409, 'restore refuses a stale target-state hash');
+  const restoreApplied = await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'apply', id: restoreId, sourceHash: restorePreview.data.sourceHash, targetHash: restorePreview.data.targetHash, restoreHash: restorePreview.data.restoreHash, confirm: true } }, adminToken);
+  assert.equal(restoreApplied.status, 200, 'admin can explicitly restore the validated backup snapshot');
+  assert.equal(restoreApplied.data.summary.restoredItems, 141);
+  assert.deepEqual(restoreApplied.data.preserved, { messengerAccounts: true, chats: true, sessions: true });
+  const restoredDb = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8'));
+  assert.deepEqual(restoredDb.kbItems, jsonExport.data.kbItems, 'full restore replaces KB cards with the saved snapshot');
+  assert.deepEqual(restoredDb.kbUsages, jsonExport.data.kbUsages, 'full restore replaces normalized relations');
+  assert.deepEqual(restoredDb.kbIssues, jsonExport.data.kbIssues);
+  assert.deepEqual(restoredDb.kbCounters, jsonExport.data.kbCounters);
+  assert.deepEqual(restoredDb.kbLegacyMap, jsonExport.data.kbLegacyMap);
+  assert.deepEqual(restoredDb.kbImportState, jsonExport.data.kbImportState);
+  assert.ok(restoredDb.kbRevision > beforeRestore.kbRevision, 'restore advances revision beyond both snapshots to invalidate client caches');
+  assert.equal(restoredDb.kbAccess[setup.data.user.id], 'admin', 'restored roles retain the administrator who confirmed the operation');
+  assert.equal(restoredDb.kbAccess[member.data.user.id], undefined, 'backup role assignments are restored only for accounts that existed in the saved state');
+  assert.ok(restoredDb.kbAudit.some(row => row.action === 'backup-restore' && row.by === setup.data.user.id), 'restore itself is appended to the restored audit log');
+  assert.deepEqual(restoredDb.chats, beforeRestore.chats, 'restore never replaces or edits SEGA-CHAT conversations');
+  assert.deepEqual(restoredDb.users.map(row => row.id).sort(), beforeRestore.users.map(row => row.id).sort(), 'restore never replaces account records');
+  assert.equal((await call('/api/kb/restore/upload', { method: 'POST', body: { step: 'cancel', id: restoreId } }, adminToken)).status, 200, 'temporary restore upload can be removed after success');
+  console.log('kb-api: source bootstrap, full backup export/restore, explicit roles, preserved accounts/chats, and audit passed');
 } finally {
-  proc.kill('SIGTERM');
-  await new Promise(resolve => proc.once('exit', resolve));
+  if (proc.exitCode === null && proc.signalCode === null) {
+    await new Promise(resolve => { proc.once('exit', resolve); proc.kill('SIGTERM'); });
+  }
   fs.rmSync(temp, { recursive: true, force: true });
 }

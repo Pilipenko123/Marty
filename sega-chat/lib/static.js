@@ -37,6 +37,7 @@ function cspFor(html) {
     "media-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    "frame-src https://drive.google.com",
     "worker-src 'self' blob:",
     "manifest-src 'self'",
     "frame-ancestors 'none'",
