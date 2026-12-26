@@ -92,16 +92,22 @@ try {
   window.document.getElementById('btn-kb-open').click();
   await pause(); await pause();
   assert.equal(window.document.getElementById('kb-workspace').classList.contains('hidden'), false, 'authorized user can open the KB workspace');
+  assert.match(window.document.getElementById('kb-status').textContent, /Ознакомительный просмотр/);
+  assert.match(window.document.getElementById('kb-status').textContent, /выбирать файл не нужно/);
+  assert.match(window.document.getElementById('kb-import-trigger').textContent, /свой JSON-файл/);
+  assert.match(window.document.getElementById('kb-import-trigger').title, /Не нужно выбирать файл/);
   const sourceBootstrapButton = window.document.getElementById('kb-source-import-trigger');
   assert.equal(sourceBootstrapButton.classList.contains('hidden'), false, 'admin sees a one-time bootstrap action using the built-in project source');
   sourceBootstrapButton.click();
   await pause(); await pause();
   assert.match(window.document.querySelector('.kb-import-report').textContent, /141/);
+  assert.match(window.document.querySelector('.kb-import-report').textContent, /файл выбирать не нужно/);
   assert.equal(requests.some(row => row.route === '/api/kb/import/source-preview'), true, 'admin can preview bundled source without a local file picker');
   window.document.querySelector('[data-kb-import-apply]').click();
   await pause(); await pause(); await pause();
   assert.equal(sourceApplied, true, 'admin explicitly confirms writing the reviewed source to the server');
   assert.match(confirmMessages.at(-1), /встроенный исходный реестр проекта/);
+  assert.match(confirmMessages.at(-1), /Заменить ЛЭУТ → ЦТНД/);
   assert.equal(requests.find(row => row.route === '/api/kb/import/source-apply').options.body.sourceHash, 'project-source-hash');
   assert.equal(sourceBootstrapButton.classList.contains('hidden'), true, 'completed bootstrap is removed from the normal admin workflow');
   sourceBootstrapButton.click();
@@ -168,6 +174,7 @@ try {
   await pause(); await pause();
   assert.match(window.document.getElementById('kb-tree').textContent, /Счётчики генератора/);
   assert.match(window.document.getElementById('kb-tree').textContent, /ЦТНД\.001\.042/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Для этого типа в сохранённом реестре нет настроенного счётчика/);
   assert.equal(window.document.getElementById('kb-counter-group-detail').value, '1');
   assert.equal(window.document.getElementById('kb-counter-sequence-detail').value, '41');
   assert.equal(window.document.getElementById('kb-counter-rollover-detail').value, '2');
@@ -180,6 +187,8 @@ try {
 
   window.document.getElementById('kb-migration-trigger').click();
   await pause(); await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /Замена текущих обозначений ЛЭУТ → ЦТНД/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /исходная строка книги, заметки и другие текстовые упоминания остаются без изменения/);
   assert.match(window.document.getElementById('kb-tree').textContent, /ЛЭУТ\.001\.001/);
   assert.ok(window.document.querySelector('#kb-migration-ack'), 'migration preview asks for explicit acknowledgment of residual text');
   window.document.querySelector('[data-kb-migration-apply]').click();

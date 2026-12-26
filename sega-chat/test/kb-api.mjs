@@ -49,6 +49,10 @@ try {
   assert.equal(seed.data.rows.length, 141);
   assert.equal(seed.data.rows[0].id, 'ЦТНД.672661.013');
   assert.equal(seed.data.importStatus, 'not-applied', 'bundled source bootstrap is advertised only before persisted import');
+  const noExportYet = await call('/api/kb/export?format=xlsx', {}, adminToken);
+  assert.equal(noExportYet.status, 409);
+  assert.match(noExportYet.data.error, /серверной базе КБ пока нет сохранённых карточек/);
+  assert.match(noExportYet.data.error, /выбирать файл не нужно/);
   const beforePreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');
   const importPreview = await call('/api/kb/import/source-preview', { method: 'POST', body: {} }, adminToken);
   const afterPreview = fs.readFileSync(path.join(temp, 'db.json'), 'utf8');

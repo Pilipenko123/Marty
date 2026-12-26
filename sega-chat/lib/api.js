@@ -35,7 +35,7 @@ const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-165';
+const BUILD = 'pkg3-166';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 const KB_RESTORE_MAX = 64 * MB;
@@ -2455,7 +2455,7 @@ function createApi(store, opts = {}) {
     const kbRole = (db.kbAccess || {})[me.id] || null;
     if (pathname === '/api/kb/export' && method === 'GET') {
       if (!['admin', 'editor'].includes(kbRole)) return E(403, 'Экспорт КБ доступен администраторам и редакторам');
-      if (!(db.kbItems || []).length) return E(409, 'Сначала импортируйте исходный реестр КБ');
+      if (!(db.kbItems || []).length) return E(409, 'В серверной базе КБ пока нет сохранённых карточек. Сейчас показывается только встроенный ознакомительный список. Администратору: нажмите «Импортировать встроенный реестр»; выбирать файл не нужно.');
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
       const filename = 'kb-uzntech-' + stamp;
       const format = query.get('format') || 'json';

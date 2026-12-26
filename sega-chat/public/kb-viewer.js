@@ -174,7 +174,9 @@
     $('kb-stats').innerHTML = '<b>' + state.counters.length + '</b> типа генератора · только администратор КБ';
     $('kb-tree').innerHTML = '<section class="kb-register"><div class="kb-register-head"><div><h2>Счётчики генератора</h2><p>Позиция — последний использованный номер. Изменение можно только оставить прежним или продвинуть вперёд; каждый rollover настраивается отдельно для типа.</p></div></div>' +
       (state.counters.length ? '<div class="kb-counter-grid">' + state.counters.map(counter => {
-        if (!counter.configured) return '<article class="kb-counter-card"><h3>' + esc(counter.type) + '</h3><p>Счётчик не настроен. Сначала администратор должен подтвердить импорт книги.</p></article>';
+        if (!counter.configured) return '<article class="kb-counter-card"><h3>' + (counter.type === 'detail' ? 'Детали' : 'Сборочные единицы') + '</h3><p>' + (state.importApplied
+          ? 'Для этого типа в сохранённом реестре нет настроенного счётчика. Обратитесь к администратору КБ.'
+          : 'Счётчик ещё не сохранён на сервере. Администратору: нажмите «Импортировать встроенный реестр» — выбирать файл не нужно. Начальные позиции будут прочитаны из листа «Генератор».') + '</p></article>';
         const mismatch = counter.controlPresent && (counter.group !== counter.metadata.group || counter.sequence !== counter.metadata.sequence || counter.groupIncrement !== counter.metadata.groupIncrement);
         return '<article class="kb-counter-card"><h3>' + (counter.type === 'detail' ? 'Детали' : 'Сборочные единицы') + '</h3><p>Следующий номер: <code>' + esc(counter.nextIdentifier || 'недоступен') + '</code></p>' +
           (mismatch ? '<p class="kb-counter-warning">Control-счётчик YDB отличается от метаданных. Значение control используется для выдачи; сохраните текущую позицию, чтобы синхронизировать метаданные.</p>' : '') +
@@ -188,7 +190,7 @@
     const canApply = preview.canApply && preview.candidates.length > 0;
     const verified = ['verified', 'verified-with-text-references'].includes(state.migrationStatus);
     $('kb-stats').innerHTML = '<b>' + preview.activeLegacyCount + '</b> старых обозначений в активных карточках · статус: <b>' + esc(state.migrationStatus) + '</b>';
-    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Контролируемая миграция ЛЭУТ → ЦТНД</h2><p class="kb-import-warning">Правило: заменить только начальный префикс `ЛЭУТ.` на `ЦТНД.`, сохранив весь остаток. ID карточек и связи остаются стабильными; исходная запись Excel и формулы не изменяются.</p>' +
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Замена текущих обозначений ЛЭУТ → ЦТНД</h2><p class="kb-import-warning">Это отдельное подтверждаемое действие над сохранёнными карточками: заменяется только начальный префикс в активных обозначениях и структурных родительских ссылках. ID карточек и связи сохраняются. Историческое исходное обозначение, исходная строка книги, заметки и другие текстовые упоминания остаются без изменения.</p>' +
       '<p>Активных старых обозначений: <b>' + Number(preview.activeLegacyCount || 0) + '</b> · кандидатов: <b>' + preview.candidates.length + '</b> · связей в затронутом графе: <b>' + Number(preview.relationCount || 0) + '</b></p>' +
       (preview.candidates.length ? '<h3>Предлагаемые изменения</h3><ul>' + preview.candidates.map(row => '<li><code>' + esc(row.oldIdentifier) + '</code> → <code>' + esc(row.newIdentifier) + '</code> <span class="' + (row.status === 'ready' ? 'kb-import-ready' : 'kb-import-conflict') + '">' + (row.status === 'ready' ? 'без конфликта' : 'КОНФЛИКТ — заблокировано') + '</span>' + (row.sourceRow ? '<small> · строка ' + Number(row.sourceRow) + '</small>' : '') + '</li>').join('') + '</ul>' : '<p>Новых активных обозначений ЛЭУТ не найдено.</p>') +
       (preview.parentReferences.length ? '<h3>Заменяемые значения в нормализованных применяемостях: ' + preview.parentReferences.length + '</h3><ul>' + preview.parentReferences.map(ref => '<li>' + esc(ref.designation || 'без обозначения') + ': <code>' + esc(ref.value) + '</code> → <code>' + esc(ref.newValue) + '</code></li>').join('') + '</ul>' : '') +
@@ -429,7 +431,7 @@
       (t.stats.errors ? '<div class="kb-warning">Проблем структуры: ' + t.stats.errors + (t.stats.legacy ? ' · старых обозначений ЛЭУТ: ' + t.stats.legacy : '') + '</div>' : '<div class="kb-ok">Ошибок структуры не найдено</div>');
   }
   function showWelcome(message) {
-    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">КБ</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальную структуру. Администратор может проверить встроенный источник проекта или выбрать JSON-книгу.') + '</p>' + (state.role === 'admin' ? '<button class="kb-button" type="button" data-kb-source-import>Проверить встроенный источник проекта</button> <button class="kb-button" type="button" data-kb-import>Выбрать JSON-книгу</button>' : '') + '</div>';
+    $('kb-tree').innerHTML = '<div class="kb-welcome"><div class="kb-welcome-mark">КБ</div><h1>Структура изделий UZNTECH</h1><p>' + esc(message || 'Не удалось загрузить начальную структуру. Администратор может проверить встроенный источник проекта или выбрать JSON-книгу.') + '</p>' + (state.role === 'admin' ? '<button class="kb-button" type="button" data-kb-source-import>Проверить встроенный реестр (без файла)</button> <button class="kb-button" type="button" data-kb-import>Проверить свой JSON-файл…</button>' : '') + '</div>';
     $('kb-stats').textContent = 'Нет сохранённых данных';
   }
   async function open() {
@@ -466,9 +468,12 @@
       if (!state.tree && !loadSaved()) {
         const rows = KBStructure.normalizeStructureRows(payload.rows);
         useRecords(rows);
-        try { saveRecords(rows); setStatus('Начальная структура сохранена в кэше этого браузера.'); }
+        try { saveRecords(rows); }
         catch (e) { setStatus('Структура доступна для просмотра, но кэш браузера не сохранён: ' + e.message, true); }
       } else draw();
+      if (!state.importApplied) setStatus(state.role === 'admin'
+        ? 'Ознакомительный просмотр: серверных карточек ещё нет. Для сохранения нажмите «Импортировать встроенный реестр»; выбирать файл не нужно.'
+        : 'Ознакомительный просмотр встроенного реестра. На сервере карточки ещё не сохранены.');
     } catch (error) {
       if (error.status === 403 || /нет доступа к КБ/i.test(error.message || '')) {
         clearLocalData(); close();
@@ -500,9 +505,9 @@
       : '';
     const applyMessage = state.pendingSourceAlreadyApplied ? 'Источник уже применён; продолжайте штатную работу в КБ.'
       : state.pendingSource && state.pendingPersistedItems ? 'Заполнение заблокировано, поскольку серверная база уже содержит карточки.'
-        : canApply ? 'Импорт сохранит исходные обозначения; переименование ЛЭУТ будет отдельным этапом.'
+        : canApply ? 'Импорт сохранит записи из встроенной книги. После него для замены активных обозначений ЛЭУТ используйте отдельную кнопку «Заменить ЛЭУТ → ЦТНД».'
           : 'Импорт заблокирован: устраните дубли, конфликты или некорректные счётчики.';
-    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Предварительный отчёт импорта</h2><p class="kb-import-warning">Это только проверка: записи не сохранены и обозначения не изменены.</p>' + sourceDatabaseNote +
+    $('kb-tree').innerHTML = '<section class="kb-import-report"><h2>Предварительный отчёт импорта</h2><p class="kb-import-warning">Это только проверка: записи ещё не сохранены. ' + (state.pendingSource ? 'Используется встроенный источник проекта — файл выбирать не нужно.' : 'Проверяется выбранная вами JSON-книга.') + ' После импорта замена обозначений ЛЭУТ будет отдельным подтверждаемым действием.</p>' + sourceDatabaseNote +
       '<div class="kb-import-columns"><div><h3>Данные STORY</h3><ul><li>Записей: <b>' + Number(s.rows || 0) + '</b></li><li>Обозначений без дублей: <b>' + Number(s.uniqueDesignations || 0) + '</b></li><li>Пустых наименований: <b>' + Number(s.missingNames || 0) + '</b></li><li>Значений «Файл»: <b>' + Number(s.filenameValues || 0) + '</b></li><li>Сохранённых формул: <b>' + Number(s.filenameFormulas || 0) + '</b></li><li>Временных записей: <b>' + Number(s.temporaryRows || 0) + '</b></li><li>Ошибок структуры: <b>' + Number(s.structureErrors || 0) + '</b></li></ul><h3>Типы</h3><ul>' + types + '</ul></div>' +
       '<div><h3>Кандидаты миграции ЛЭУТ → ЦТНД</h3><ul>' + (mappings || '<li>Старых обозначений не найдено</li>') + '</ul><h3>Следующие номера (проверка)</h3><ul>' + next + '</ul><p>Переход группы при переполнении: +' + Number((preview.rollover || {}).groupIncrement || 0) + ' (настраиваемое правило).</p><p>Ссылки на Google Диск пока не назначались; исходные значения «Файл» сохранены отдельно от будущего URL.</p></div></div>' +
       ((preview.legacyTextMentions || []).length ? '<details><summary>Упоминания ЛЭУТ в текстовых полях: ' + preview.legacyTextMentions.length + '</summary><ul>' + preview.legacyTextMentions.map(row => '<li>строка ' + Number(row.sourceRow) + ', ' + esc(row.field) + ': ' + esc(row.value) + '</li>').join('') + '</ul></details>' : '') +
@@ -583,8 +588,8 @@ state.pendingWorkbook = null; state.pendingSource = false; state.pendingPreviewH
     if (state.role !== 'admin' || (!state.pendingWorkbook && !state.pendingSource) || !state.pendingPreviewHash) return;
     const rows = state.pendingSource ? state.pendingPreviewRows
       : (((state.pendingWorkbook.sheets.find(sheet => sheet.name === 'STORY') || {}).rows || []).length);
-    const label = state.pendingSource ? 'встроенный исходный реестр проекта' : 'выбранную JSON-книгу';
-    if (!window.confirm('Первично заполнить КБ: записать ' + rows + ' строк из ' + label + '? Это изменит серверную базу. Применятся только проверенные записи, переименование ЛЭУТ и привязка PDF не выполняются.')) return;
+    const label = state.pendingSource ? 'встроенный исходный реестр проекта (файл выбирать не нужно)' : 'выбранную вами JSON-книгу';
+    if (!window.confirm('Первично заполнить КБ: записать ' + rows + ' строк из ' + label + '? Это изменит серверную базу. После импорта активные обозначения ЛЭУТ можно будет отдельно заменить кнопкой «Заменить ЛЭУТ → ЦТНД». Исходные строки и текстовые упоминания не переписываются автоматически.')) return;
     const button = $('kb-tree').querySelector('[data-kb-import-apply]');
     if (button) button.disabled = true;
     setStatus('Сохраняю реестр и связи…');
@@ -602,7 +607,7 @@ state.pendingWorkbook = null; state.pendingSource = false; state.pendingPreviewH
       const rows = KBStructure.normalizeStructureRows(payload.rows);
       useRecords(rows);
       try { saveRecords(rows); } catch (_) {}
-      setStatus(result.alreadyApplied ? 'Эта версия книги уже была импортирована.' : 'Реестр сохранён в КБ: ' + rows.length + ' карточек. Старые обозначения ожидают отдельной миграции.');
+      setStatus(result.alreadyApplied ? 'Этот встроенный реестр уже сохранён на сервере.' : 'Реестр сохранён на сервере: ' + rows.length + ' карточек. Чтобы заменить активные обозначения ЛЭУТ, отдельно нажмите «Заменить ЛЭУТ → ЦТНД» и подтвердите preview.');
     } catch (error) {
       setStatus(error.message || 'Не удалось сохранить импорт', true);
       if (button) button.disabled = false;
