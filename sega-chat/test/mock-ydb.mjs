@@ -54,6 +54,11 @@ export function startMock(opts = {}) {
         return !!compare && scalar(item[name(p, compare[1])]) === scalar(val(p, compare[2]));
       });
     }
+    const eq = /^(#[A-Za-z0-9_]+)\s*=\s*(:\w+)$/.exec(text);
+    if (eq) {
+      const scalar = value => value && (value.N !== undefined ? String(value.N) : value.S);
+      return !!item && scalar(item[name(p, eq[1])]) === scalar(val(p, eq[2]));
+    }
     const m = /^attribute_(not_)?exists\((\w+)\)$/.exec(text);
     if (!m) throw new Error('заглушка не понимает условие: ' + expr);
     const has = !!item && item[m[2]] !== undefined;

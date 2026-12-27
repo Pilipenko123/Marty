@@ -654,7 +654,7 @@ function createYdbStore(opts = {}) {
       if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
       const item = (await ydb.get(table, K('kbctl', 'counter-' + type))).Item;
       if (!item) return null;
-      return { group: num(item.g), sequence: num(item.s), groupIncrement: num(item.r) || 2 };
+      return { group: num(item.g), sequence: num(item.s), groupIncrement: 2 };
     },
     /**
      * Уникальная атомарная бронь ручного обозначения КБ. Это не счётчик:
@@ -681,9 +681,9 @@ function createYdbStore(opts = {}) {
         try {
           await ydb.update(table, key, {
             UpdateExpression: 'SET #g = :ng, #s = :ns, #r = :nr',
-            ConditionExpression: '#g = :g AND #s = :s AND #r = :r',
+            ConditionExpression: '#g = :g AND #s = :s',
             ExpressionAttributeNames: { '#g': 'g', '#s': 's', '#r': 'r' },
-            ExpressionAttributeValues: { ':g': N(expected.group), ':s': N(expected.sequence), ':r': N(expected.groupIncrement), ':ng': N(next.group), ':ns': N(next.sequence), ':nr': N(next.groupIncrement) }
+            ExpressionAttributeValues: { ':g': N(expected.group), ':s': N(expected.sequence), ':ng': N(next.group), ':ns': N(next.sequence), ':nr': N(2) }
           });
           return true;
         } catch (error) {
@@ -699,12 +699,37 @@ function createYdbStore(opts = {}) {
         throw error;
       }
     },
+    async getKbAvailableNumber(designation) {
+      const hash = crypto.createHash('sha256').update(String(designation || '')).digest('hex');
+      const item = (await ydb.get(table, K('kbctl', 'available-' + hash))).Item;
+      return item ? num(item.a) === 1 : null;
+    },
+    async setKbAvailableNumber(designation, expectedAvailable, nextAvailable) {
+      const hash = crypto.createHash('sha256').update(String(designation || '')).digest('hex');
+      const key = K('kbctl', 'available-' + hash);
+      try {
+        if (expectedAvailable == null) {
+          await ydb.put(table, { pk: S('kbctl'), sk: S('available-' + hash), a: N(nextAvailable ? 1 : 0) }, { ConditionExpression: 'attribute_not_exists(pk)' });
+        } else {
+          await ydb.update(table, key, {
+            UpdateExpression: 'SET #a = :next', ConditionExpression: '#a = :expected',
+            ExpressionAttributeNames: { '#a': 'a' },
+            ExpressionAttributeValues: { ':expected': N(expectedAvailable ? 1 : 0), ':next': N(nextAvailable ? 1 : 0) }
+          });
+        }
+        return true;
+      } catch (error) {
+        if (error instanceof YdbError && error.conditionFailed) return false;
+        throw error;
+      }
+    },
     async reserveKbNumber(type, initial, groupIncrement = 2) {
       if (!['detail', 'assembly'].includes(type)) throw new Error('Недопустимый тип счётчика КБ');
       const sk = 'counter-' + type;
       const initGroup = Number(initial && initial.group), initSequence = Number(initial && initial.sequence);
-      const rollover = Number.isInteger(groupIncrement) && groupIncrement >= 1 && groupIncrement <= 99 ? groupIncrement : 2;
-      if (!Number.isInteger(initGroup) || initGroup < 0 || initGroup > 999 || !Number.isInteger(initSequence) || initSequence < 0 || initSequence > 999) throw new Error('Счётчик КБ не настроен или имеет неверный формат');
+      const rollover = 2;
+      const minimumGroup = type === 'detail' ? 1 : 2, expectedParity = type === 'detail' ? 1 : 0;
+      if (!Number.isInteger(initGroup) || initGroup < minimumGroup || initGroup > 999 || initGroup % 2 !== expectedParity || !Number.isInteger(initSequence) || initSequence < 0 || initSequence > 999) throw new Error('Счётчик КБ не настроен или группа не соответствует типу');
       try {
         await ydb.put(table, { pk: S('kbctl'), sk: S(sk), g: N(initGroup), s: N(initSequence), r: N(rollover) }, { ConditionExpression: 'attribute_not_exists(pk)' });
       } catch (error) {
@@ -713,7 +738,8 @@ function createYdbStore(opts = {}) {
       for (let attempt = 0; attempt < 64; attempt++) {
         const current = (await ydb.get(table, K('kbctl', sk))).Item;
         if (!current) throw new Error('Не удалось прочитать счётчик КБ');
-        const group = num(current.g), sequence = num(current.s), step = num(current.r) || rollover;
+        const group = num(current.g), sequence = num(current.s), step = 2;
+        if (group < minimumGroup || group % 2 !== expectedParity) throw new Error('Счётчик КБ имеет неверную чётность группы; обратитесь к администратору');
         let nextGroup = group, nextSequence;
         if (sequence >= 999) { nextGroup += step; nextSequence = 1; }
         else nextSequence = sequence + 1;
@@ -727,7 +753,8 @@ function createYdbStore(opts = {}) {
           });
           return {
             designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
-            counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true }
+            previousCounter: { group, sequence, groupIncrement: 2 },
+            counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: 2, configurable: false }
           };
         } catch (error) {
           if (error instanceof YdbError && error.conditionFailed) continue;

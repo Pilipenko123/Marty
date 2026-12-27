@@ -110,7 +110,7 @@ function previewWorkbookImport(workbook, currentRows = []) {
   for (const error of tree.errors) errorCounts[error.type] = (errorCounts[error.type] || 0) + 1;
 
   const generatorRows = new Map(generator.rows.map(row => [text(row && row['Тип']), row]));
-  const rollover = { groupIncrement: 2, configurable: true };
+  const rollover = { groupIncrement: 2, configurable: false };
   const counters = ['Деталь', 'Сб. единица'].map((sourceType, index) => {
     const source = generatorRows.get(sourceType);
     if (!source) return { sourceType, error: 'Параметры счётчика не найдены' };
@@ -121,7 +121,7 @@ function previewWorkbookImport(workbook, currentRows = []) {
     return {
       objectType: index === 0 ? 'detail' : 'assembly', sourceType,
       prefix: CURRENT_PREFIX, sourcePrefix: text(source['Префикс']), group, sequence,
-      groupIncrement: rollover.groupIncrement, configurable: true,
+      groupIncrement: rollover.groupIncrement, configurable: false,
       nextIdentifier: identifier, nextIdentifierConflict: occupied.has(identifier)
     };
   });
@@ -253,10 +253,10 @@ function buildImportBundle(preview, userId, now = Date.now()) {
   for (const counter of preview.counters) {
     const key = counter.objectType;
     // These are the observed workbook counters with the approved CTND prefix;
-    // rollover remains a configurable +2 setting, not a hard-coded VBA behavior.
+    // rollover is a fixed +2 rule so the type/group parity cannot drift.
     counters[key] = {
       prefix: 'ЦТНД.', group: counter.group, sequence: counter.sequence,
-      groupIncrement: preview.rollover.groupIncrement, configurable: true,
+      groupIncrement: preview.rollover.groupIncrement, configurable: false,
       updatedAt: now, updatedBy: userId
     };
   }

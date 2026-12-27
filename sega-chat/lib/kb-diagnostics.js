@@ -16,7 +16,7 @@ function collectKbFindings(db) {
   const usages = Array.isArray(db.kbUsages) ? db.kbUsages : [];
   const itemById = new Map(items.map(item => [item.id, item]));
   const itemByDesignation = new Map();
-  for (const item of items) if (item.designation && !itemByDesignation.has(item.designation)) itemByDesignation.set(item.designation, item);
+  for (const item of items) if (item.status !== 'available' && item.designation && !itemByDesignation.has(item.designation)) itemByDesignation.set(item.designation, item);
   const parentExpressions = new Map();
   for (const edge of usages) {
     const list = parentExpressions.get(edge.childItemId) || [];
@@ -30,7 +30,7 @@ function collectKbFindings(db) {
   const parentText = item => item.sourceParent != null
     ? String(item.sourceParent)
     : (parentExpressions.get(item.id) || []).join(', ');
-  const rows = items.map(item => ({
+  const rows = items.filter(item => item.status !== 'available').map(item => ({
     id: item.id, designation: item.designation, name: item.name,
     parent: parentText(item), type: item.type, status: item.status
   }));
@@ -52,6 +52,21 @@ function collectKbFindings(db) {
       itemId: error.itemId, designation: item && item.designation || error.designation,
       type: error.type, value: error.value, description: error.text,
       sourceRow: item && item.sourceRow
+    });
+  }
+
+  // The middle three-digit group is odd for details and even for assemblies.
+  // Main products use their dedicated six-digit middle segment and are exempt.
+  for (const item of items) {
+    if (item.status === 'available' || !['detail', 'assembly'].includes(item.type)) continue;
+    const match = /^ЦТНД\.(\d{3})\.\d{3}$/.exec(String(item.designation || ''));
+    if (!match) continue;
+    const group = Number(match[1]), expectedParity = item.type === 'detail' ? 1 : 0;
+    const minimum = item.type === 'detail' ? 1 : 2;
+    if (group < minimum || group % 2 !== expectedParity) add({
+      itemId: item.id, designation: item.designation, type: 'designation-type-parity', value: item.designation,
+      description: item.type === 'detail' ? 'Для детали требуется нечётная группа обозначения, начиная с 001' : 'Для сборочной единицы требуется чётная группа обозначения, начиная с 002',
+      sourceRow: item.sourceRow
     });
   }
 
@@ -78,6 +93,22 @@ function collectKbFindings(db) {
     add({
       itemId: child.id, designation: child.designation, type: 'missing-parent',
       value: String(edge.parentItemId || ''), description: 'Не найдена родительская сборка', sourceRow: child.sourceRow
+    });
+  }
+
+  const byDesignation = new Map();
+  for (const item of items) {
+    const designation = String(item.designation || '').trim();
+    if (!designation || item.status === 'available') continue;
+    const list = byDesignation.get(designation) || [];
+    list.push(item); byDesignation.set(designation, list);
+  }
+  for (const [designation, duplicates] of byDesignation) {
+    if (duplicates.length < 2) continue;
+    for (const item of duplicates) add({
+      itemId: item.id, designation, type: 'duplicate-designation', value: designation,
+      description: 'Децимальный номер используется несколькими карточками: ' + duplicates.map(row => row.id).join(', '),
+      sourceRow: item.sourceRow
     });
   }
   return [...findings.values()].sort((a, b) => issueKey(a).localeCompare(issueKey(b), 'ru'));
