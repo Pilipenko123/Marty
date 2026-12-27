@@ -27,7 +27,7 @@ assert.deepEqual(preview.legacyMappings.map(row => [row.oldIdentifier, row.newId
   ['ЛЭУТ.002.083 ГЧ', 'ЦТНД.002.083 ГЧ', 'ready']
 ]);
 assert.deepEqual(preview.counters.map(row => row.nextIdentifier), ['ЦТНД.001.041', 'ЦТНД.002.084']);
-assert.ok(preview.counters.every(row => row.groupIncrement === 2 && row.configurable));
+assert.ok(preview.counters.every(row => row.groupIncrement === 2 && row.configurable === false));
 
 const collisionBook = JSON.parse(JSON.stringify(fixture));
 collisionBook.sheets.find(sheet => sheet.name === 'STORY').rows.push({

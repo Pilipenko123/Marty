@@ -35,7 +35,7 @@ const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-168';
+const BUILD = 'pkg3-169';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 const KB_RESTORE_MAX = 64 * MB;
@@ -895,15 +895,30 @@ function createApi(store, opts = {}) {
   function kbRevisionBump() {
     db.kbRevision = Number.isSafeInteger(db.kbRevision) && db.kbRevision >= 0 ? db.kbRevision + 1 : 1;
   }
-  function nextKbDesignation(counter, increment) {
+  function nextKbDesignation(counter) {
     const group = Number(counter && counter.group), sequence = Number(counter && counter.sequence);
-    const step = Number.isInteger(increment) && increment >= 1 && increment <= 99 ? increment : 2;
+    const step = 2;
     if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return null;
     const nextGroup = sequence >= 999 ? group + step : group;
     const nextSequence = sequence >= 999 ? 1 : sequence + 1;
     if (nextGroup > 999) return null;
     return { designation: 'ЦТНД.' + String(nextGroup).padStart(3, '0') + '.' + String(nextSequence).padStart(3, '0'),
-      counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: true } };
+      previousCounter: { group, sequence, groupIncrement: step },
+      counter: { prefix: 'ЦТНД.', group: nextGroup, sequence: nextSequence, groupIncrement: step, configurable: false } };
+  }
+  function kbGroupParity(type) { return type === 'detail' ? 1 : 0; }
+  function kbMinimumGroup(type) { return type === 'detail' ? 1 : 2; }
+  function kbDesignationMatchesType(designation, type) {
+    const match = /^ЦТНД\.(\d{3})\.\d{3}$/.exec(String(designation || ''));
+    if (!match) return true;
+    const group = Number(match[1]);
+    return group >= kbMinimumGroup(type) && group % 2 === kbGroupParity(type);
+  }
+  async function claimAvailableKbDesignation(designation) {
+    if (typeof store.getKbAvailableNumber !== 'function') return true;
+    const available = await store.getKbAvailableNumber(designation);
+    if (available === false) return false;
+    return store.setKbAvailableNumber(designation, available, false);
   }
 
   function avatarBytes() {
@@ -2558,11 +2573,11 @@ function createApi(store, opts = {}) {
         if (!meta) { counters.push({ type, configured: false }); continue; }
         const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
         const current = control || meta;
-        const rollover = Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2);
-        const next = nextKbDesignation(current, rollover);
-        counters.push({ type, configured: true, group: current.group, sequence: current.sequence, groupIncrement: rollover,
+        const validGroup = Number(current.group) >= kbMinimumGroup(type) && Number(current.group) % 2 === kbGroupParity(type);
+        const next = validGroup ? nextKbDesignation(current) : null;
+        counters.push({ type, configured: true, group: current.group, sequence: current.sequence, groupIncrement: 2,
           nextIdentifier: next && next.designation, controlPresent: !!control,
-          metadata: { group: meta.group, sequence: meta.sequence, groupIncrement: meta.groupIncrement || db.kbCounters.groupIncrement || 2 } });
+          metadata: { group: meta.group, sequence: meta.sequence, groupIncrement: 2 } });
       }
       return J(200, { counters });
     }
@@ -2571,29 +2586,30 @@ function createApi(store, opts = {}) {
       const body = req.body || {}, type = String(body.type || '');
       if (!['detail', 'assembly'].includes(type)) return E(400, 'Неизвестный тип счётчика');
       if (body.confirm !== true) return E(400, 'Требуется отдельное подтверждение администратора');
-      const group = Number(body.group), sequence = Number(body.sequence), groupIncrement = Number(body.groupIncrement);
+      const group = Number(body.group), sequence = Number(body.sequence), groupIncrement = 2;
       if (!Number.isInteger(group) || group < 0 || group > 999 || !Number.isInteger(sequence) || sequence < 0 || sequence > 999) return E(400, 'Группа и последний номер должны быть целыми от 000 до 999');
-      if (!Number.isInteger(groupIncrement) || groupIncrement < 1 || groupIncrement > 99) return E(400, 'Шаг rollover должен быть целым числом от 1 до 99');
+      if (Number(body.groupIncrement == null ? 2 : body.groupIncrement) !== 2) return E(400, 'Шаг перехода группы зафиксирован: +2');
+      if (group < kbMinimumGroup(type) || group % 2 !== kbGroupParity(type)) return E(400, type === 'detail' ? 'Группа детали должна начинаться с 001 и быть нечётной (001, 003, 005…)' : 'Группа сборочной единицы должна начинаться с 002 и быть чётной (002, 004, 006…)');
       const meta = (db.kbCounters || {})[type];
       if (!meta) return E(409, 'Исходный счётчик не настроен; сначала проверьте импорт книги');
       const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(type) : null;
       const current = control || meta;
       const expected = body.expected || {};
-      if (expected.group !== current.group || expected.sequence !== current.sequence || expected.groupIncrement !== Number(current.groupIncrement || meta.groupIncrement || db.kbCounters.groupIncrement || 2)
+      if (expected.group !== current.group || expected.sequence !== current.sequence || expected.groupIncrement !== 2
           || !!expected.controlPresent !== !!control) return E(409, 'Счётчик изменился после открытия формы. Обновите его и повторите.');
       const currentPosition = Number(current.group) * 1000 + Number(current.sequence);
       const nextPosition = group * 1000 + sequence;
       if (nextPosition < currentPosition) return E(400, 'Нельзя отматывать счётчик назад; укажите текущее или более позднее значение');
       const candidate = nextKbDesignation({ group, sequence }, groupIncrement);
       if (!candidate) return E(400, 'Следующий номер выходит за пределы допустимой группы');
-      if ((db.kbItems || []).some(item => item.designation === candidate.designation)) return E(409, 'Следующее обозначение уже занято: ' + candidate.designation);
+      if ((db.kbItems || []).some(item => item.status !== 'available' && item.designation === candidate.designation)) return E(409, 'Следующее обозначение уже занято: ' + candidate.designation);
       if (typeof store.setKbNumberState === 'function') {
         const expectedControl = control ? { present: true, group: control.group, sequence: control.sequence, groupIncrement: control.groupIncrement } : { present: false };
         const saved = await store.setKbNumberState(type, expectedControl, { group, sequence, groupIncrement });
         if (!saved) return E(409, 'Счётчик одновременно изменился в другом экземпляре. Обновите настройки.');
       }
       const before = { group: current.group, sequence: current.sequence, groupIncrement: current.groupIncrement || meta.groupIncrement || 2 };
-      db.kbCounters[type] = Object.assign({}, meta, { prefix: 'ЦТНД.', group, sequence, groupIncrement, configurable: true, updatedAt: Date.now(), updatedBy: me.id });
+      db.kbCounters[type] = Object.assign({}, meta, { prefix: 'ЦТНД.', group, sequence, groupIncrement, configurable: false, updatedAt: Date.now(), updatedBy: me.id });
       kbAuditAdd(me.id, 'counter-update', null, before, { group, sequence, groupIncrement }, { type, nextIdentifier: candidate.designation });
       kbRevisionBump(); save();
       return J(200, { ok: true, type, current: db.kbCounters[type], nextIdentifier: candidate.designation });
@@ -2630,7 +2646,6 @@ function createApi(store, opts = {}) {
       if (body.kind === 'main') {
         const designation = String(body.designation == null ? '' : body.designation).trim();
         if (!/^ЦТНД\.672661\.\d{3}$/.test(designation)) return E(400, 'Обозначение основного изделия должно соответствовать формату ЦТНД.672661.###');
-        if ((db.kbItems || []).some(row => row.designation === designation)) return E(409, 'Это обозначение уже используется в реестре КБ');
         if (!name || name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
         const notes = String(body.notes == null ? '' : body.notes);
         if (notes.length > 10000) return E(400, 'Примечание длиннее 10000 символов');
@@ -2641,6 +2656,20 @@ function createApi(store, opts = {}) {
           if (url.protocol !== 'https:' || !['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return E(400, 'Разрешены только HTTPS-ссылки drive.google.com или docs.google.com');
         }
         if (body.parentItemIds !== undefined && (!Array.isArray(body.parentItemIds) || body.parentItemIds.length !== 0)) return E(400, 'Основное изделие должно быть корневой записью без родителей');
+        const reusableMain = (db.kbItems || []).find(row => row.status === 'available' && row.type === 'assembly' && row.designation === designation);
+        if (reusableMain) {
+          if (!(await claimAvailableKbDesignation(designation))) return E(409, 'Свободный номер одновременно использует другой пользователь. Обновите реестр.');
+          const before = { status: reusableMain.status, name: reusableMain.name, type: reusableMain.type, notes: reusableMain.notes || '', driveUrl: reusableMain.driveUrl || '' };
+          const now = Date.now();
+          reusableMain.name = name; reusableMain.type = 'assembly'; reusableMain.status = 'active'; reusableMain.sourceParent = '';
+          reusableMain.notes = notes; reusableMain.driveUrl = driveUrl; reusableMain.createdAt = now; reusableMain.createdBy = me.id; reusableMain.createdByName = me.name;
+          reusableMain.updatedAt = now; reusableMain.updatedBy = me.id; reusableMain.filename = ''; reusableMain.filenameFormula = null;
+          reusableMain.sourceRow = null; reusableMain.sourceRecord = null; reusableMain.importHash = null; reusableMain.importedAt = null;
+          kbAuditAdd(me.id, 'item-reuse-number', reusableMain, before, { name, type: 'assembly', designation, parents: [] });
+          kbRevisionBump(); save();
+          return J(201, { ok: true, reused: true, item: { id: reusableMain.id, designation, name, type: 'assembly', status: reusableMain.status, parentItemIds: [] } });
+        }
+        if ((db.kbItems || []).some(row => row.designation === designation)) return E(409, 'Это обозначение уже используется в реестре КБ');
         if (typeof store.claimKbDesignation === 'function') {
           try {
             if (!(await store.claimKbDesignation(designation))) return E(409, 'Это обозначение уже занято или запрашивается параллельно. Обновите реестр и повторите.');
@@ -2673,13 +2702,29 @@ function createApi(store, opts = {}) {
       const known = new Map(db.kbItems.map(row => [row.id, row])), parents = [];
       for (const parentId of wanted) {
         const parent = known.get(parentId);
-        if (!parent || ['archived', 'temporary'].includes(parent.status)) return E(400, 'Родительская карточка не найдена, архивирована или помечена как временная');
+        if (!parent || ['archived', 'temporary', 'available'].includes(parent.status)) return E(400, 'Родительская карточка не найдена, архивирована, временная или помечена свободной');
         if (/^ЛЭУТ/i.test(parent.designation)) return E(400, 'Нельзя создавать новую связь на старое обозначение ЛЭУТ');
         if (parent.type === 'detail') return E(400, 'Родителем может быть только сборочная единица (или запись с неизвестным типом)');
         parents.push(parent);
       }
+      const reusable = db.kbItems.filter(row => row.status === 'available' && row.type === type)
+        .sort((a, b) => String(a.designation).localeCompare(String(b.designation), 'ru'));
+      for (const row of reusable) {
+        if (!(await claimAvailableKbDesignation(row.designation))) continue;
+        const before = { status: row.status, name: row.name, type: row.type, sourceParent: row.sourceParent || '', notes: row.notes || '', driveUrl: row.driveUrl || '' };
+        const now = Date.now();
+        row.name = name; row.type = type; row.status = 'active'; row.sourceParent = parents.map(parent => parent.designation).join(', ');
+        row.notes = notes; row.driveUrl = driveUrl; row.createdAt = now; row.createdBy = me.id; row.createdByName = me.name;
+        row.updatedAt = now; row.updatedBy = me.id; row.filename = ''; row.filenameFormula = null;
+        row.sourceRow = null; row.sourceRecord = null; row.importHash = null; row.importedAt = null;
+        for (const parent of parents) db.kbUsages.push({ id: crypto.createHash('sha256').update(row.id + '\u0000' + parent.id).digest('hex'), childItemId: row.id, parentItemId: parent.id, createdAt: now, createdBy: me.id });
+        kbAuditAdd(me.id, 'item-reuse-number', row, before, { name, type, designation: row.designation, parents: parents.map(parent => parent.designation) });
+        kbRevisionBump(); save();
+        return J(201, { ok: true, item: { id: row.id, designation: row.designation, name, type, status: row.status, parentItemIds: parents.map(parent => parent.id) }, reused: true });
+      }
       const baseCounter = (db.kbCounters || {})[type];
       if (!baseCounter) return E(409, 'Счётчик для этого типа не настроен; администратор должен повторно проверить импорт');
+      if (Number(baseCounter.group) < kbMinimumGroup(type) || Number(baseCounter.group) % 2 !== kbGroupParity(type)) return E(409, 'Счётчик имеет неверную группу для типа. Обратитесь к администратору КБ.');
       let reservation;
       try {
         reservation = typeof store.reserveKbNumber === 'function'
@@ -2687,14 +2732,26 @@ function createApi(store, opts = {}) {
           : nextKbDesignation(baseCounter, baseCounter.groupIncrement || db.kbCounters.groupIncrement);
       } catch (error) { return E(409, error.message || 'Не удалось получить новый номер'); }
       if (!reservation) return E(409, 'Счётчик исчерпан или имеет неверный формат; обратитесь к администратору КБ');
-      if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(reservation.designation)) return E(500, 'Счётчик выдал обозначение вне разрешённого формата');
-      if (db.kbItems.some(row => row.designation === reservation.designation)) return E(409, 'Следующее обозначение уже занято. Счётчик не может выдать дубликат.');
+      if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(reservation.designation) || !kbDesignationMatchesType(reservation.designation, type)) return E(500, 'Счётчик выдал обозначение, не соответствующее типу');
+      if (db.kbItems.some(row => row.status !== 'available' && row.designation === reservation.designation)) {
+        // A concurrent delete may have CAS-rolled the counter back while its
+        // item document is still visible in this YDB instance. If nobody has
+        // advanced the counter since this reservation, restore the old pointer
+        // so a failed duplicate attempt does not consume a number.
+        if (reservation.previousCounter && reservation.counter && typeof store.setKbNumberState === 'function') {
+          await store.setKbNumberState(type,
+            { present: true, group: reservation.counter.group, sequence: reservation.counter.sequence, groupIncrement: 2 },
+            { group: reservation.previousCounter.group, sequence: reservation.previousCounter.sequence, groupIncrement: 2 });
+        }
+        return E(409, 'Следующее обозначение уже занято. Счётчик не может выдать дубликат.');
+      }
       const now = Date.now(), id = 'kbitem-' + crypto.createHash('sha256').update(reservation.designation).digest('hex').slice(0, 32);
       const item = { id, designation: reservation.designation, originalDesignation: reservation.designation,
         type, originalType: null, name, createdAt: now, filename: '', filenameFormula: null,
         driveUrl, sourceParent: parents.map(parent => parent.designation).join(', '), notes,
         status: 'active', sourceRow: null, sourceRecord: null, importHash: null,
-        importedAt: null, createdBy: me.id, createdByName: me.name, updatedAt: now, updatedBy: me.id };
+        importedAt: null, createdBy: me.id, createdByName: me.name, updatedAt: now, updatedBy: me.id,
+        counterBefore: reservation.previousCounter || { group: baseCounter.group, sequence: baseCounter.sequence, groupIncrement: 2 } };
       db.kbItems.push(item);
       for (const parent of parents) db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: now, createdBy: me.id });
       const currentCounter = reservation.counter || nextKbDesignation(baseCounter, db.kbCounters.groupIncrement).counter;
@@ -2772,7 +2829,7 @@ function createApi(store, opts = {}) {
       }));
       return J(200, { audit });
     }
-    const kbItemMatch = /^\/api\/kb\/items\/([^/]+)(?:\/(usages|archive|restore))?$/.exec(pathname);
+    const kbItemMatch = /^\/api\/kb\/items\/([^/]+)(?:\/(usages|archive|restore|available|delete))?$/.exec(pathname);
     if (kbItemMatch) {
       let targetId;
       try { targetId = decodeURIComponent(kbItemMatch[1]); } catch (_) { return E(400, 'Неверный идентификатор карточки'); }
@@ -2800,9 +2857,14 @@ function createApi(store, opts = {}) {
       if (!persisted || !item) return E(persisted ? 404 : 409, persisted ? 'Карточка не найдена' : 'Сначала администратор должен импортировать исходный реестр');
       const body = req.body || {};
       if (method === 'PATCH' && !action) {
-        if (Object.prototype.hasOwnProperty.call(body, 'designation')) return E(400, 'Изменение обозначений доступно только через контролируемую миграцию');
-        const before = { name: item.name, type: item.type, notes: item.notes || '', driveUrl: item.driveUrl || '' };
+        const before = { designation: item.designation, name: item.name, type: item.type, notes: item.notes || '', driveUrl: item.driveUrl || '' };
         const after = Object.assign({}, before);
+        if (Object.prototype.hasOwnProperty.call(body, 'designation')) {
+          after.designation = String(body.designation == null ? '' : body.designation).trim();
+          if (!/^ЦТНД\.\d{3}\.\d{3}$/.test(after.designation) && !/^ЦТНД\.\d{6}\.\d{3}$/.test(after.designation)) return E(400, 'Обозначение должно соответствовать формату ЦТНД.###.### или ЦТНД.######.###');
+          if (after.type && !kbDesignationMatchesType(after.designation, after.type)) return E(400, 'Чётность группы обозначения не соответствует типу карточки');
+          if ((db.kbItems || []).some(row => row.id !== item.id && row.designation === after.designation)) return E(409, 'Это обозначение уже используется или зарезервировано');
+        }
         if (Object.prototype.hasOwnProperty.call(body, 'name')) {
           after.name = String(body.name == null ? '' : body.name).trim();
           if (!after.name || after.name.length > 1000) return E(400, 'Наименование обязательно и должно быть не длиннее 1000 символов');
@@ -2810,6 +2872,7 @@ function createApi(store, opts = {}) {
         if (Object.prototype.hasOwnProperty.call(body, 'type')) {
           after.type = String(body.type || '');
           if (!['detail', 'assembly', 'unknown/legacy'].includes(after.type)) return E(400, 'Неизвестный тип КД');
+          if (after.type !== before.type && !kbDesignationMatchesType(item.designation, after.type)) return E(400, 'Чётность группы обозначения не соответствует выбранному типу');
           if (after.type === 'detail' && (db.kbUsages || []).some(edge => edge.parentItemId === item.id && (db.kbItems.find(child => child.id === edge.childItemId) || {}).status !== 'archived')) return E(409, 'Элемент является родителем действующих карточек; тип «деталь» недопустим');
         }
         if (Object.prototype.hasOwnProperty.call(body, 'notes')) {
@@ -2826,6 +2889,14 @@ function createApi(store, opts = {}) {
           }
         }
         if (JSON.stringify(before) !== JSON.stringify(after)) {
+          if (after.designation !== before.designation) {
+            for (const child of db.kbItems || []) {
+              if (child.id === item.id || typeof child.sourceParent !== 'string') continue;
+              const parents = child.sourceParent.split(',').map(value => value.trim() === before.designation ? after.designation : value.trim());
+              child.sourceParent = parents.join(', ');
+            }
+            item.designation = after.designation;
+          }
           item.name = after.name; item.type = after.type; item.notes = after.notes; item.driveUrl = after.driveUrl;
           item.updatedAt = Date.now(); item.updatedBy = me.id;
           kbAuditAdd(me.id, 'item-update', item, before, after);
@@ -2843,7 +2914,7 @@ function createApi(store, opts = {}) {
         const parents = [];
         for (const parentId of wanted) {
           const parent = known.get(parentId);
-          if (!parent || parent.status === 'archived' || parent.status === 'temporary') return E(400, 'Родительская карточка не найдена, архивирована или помечена как временная');
+          if (!parent || ['archived', 'temporary', 'available'].includes(parent.status)) return E(400, 'Родительская карточка не найдена, архивирована, временная или помечена свободной');
           if (parent.id === item.id) return E(400, 'Карточка не может быть собственным родителем');
           if (/^ЛЭУТ/i.test(parent.designation)) return E(400, 'Нельзя создавать новую связь на старое обозначение ЛЭУТ');
           if (parent.type === 'detail') return E(400, 'Родителем может быть только сборочная единица (или запись с неизвестным типом)');
@@ -2863,7 +2934,7 @@ function createApi(store, opts = {}) {
         const after = parents.map(parent => parent.designation).sort();
         db.kbUsages = (db.kbUsages || []).filter(edge => edge.childItemId !== item.id);
         for (const parent of parents) {
-          db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: Date.now(), createdBy: me.id });
+          db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: Date.now(), createdBy: me.id });
         }
         item.sourceParent = after.join(', ');
         if (item.status === 'temporary' || item.status === 'needs-review') item.status = 'active';
@@ -2874,9 +2945,61 @@ function createApi(store, opts = {}) {
         }
         return J(200, { ok: true, parentItemIds: wanted });
       }
+      if (method === 'POST' && action === 'available') {
+        if (body.confirm !== true) return E(400, 'Требуется подтверждение освобождения номера');
+        if (item.status === 'available') return J(200, { ok: true, status: item.status });
+        if (item.status === 'archived') return E(409, 'Сначала восстановите карточку из архива');
+        if (!['detail', 'assembly'].includes(item.type)) return E(409, 'Сначала укажите тип «Деталь» или «Сборочная единица», чтобы правильно выбрать счётчик для свободного номера.');
+        if (!kbDesignationMatchesType(item.designation, item.type)) return E(409, 'Группа обозначения не соответствует типу карточки; этот номер нельзя освобождать для автоматической выдачи.');
+        const connected = (db.kbUsages || []).some(edge => edge.childItemId === item.id || edge.parentItemId === item.id);
+        if (connected) return E(409, 'Номер нельзя освободить, пока с карточкой связаны другие изделия. Сначала переназначьте применяемость и связи.');
+        if (typeof store.getKbAvailableNumber === 'function') {
+          const expectedAvailable = await store.getKbAvailableNumber(item.designation);
+          if (expectedAvailable !== true && !(await store.setKbAvailableNumber(item.designation, expectedAvailable, true))) return E(409, 'Номер одновременно меняется в другом окне. Обновите карточку.');
+        }
+        const previousStatus = item.status;
+        item.status = 'available'; item.availableAt = Date.now(); item.availableBy = me.id;
+        item.updatedAt = Date.now(); item.updatedBy = me.id;
+        kbAuditAdd(me.id, 'item-number-available', item, previousStatus, 'available');
+        kbRevisionBump(); save();
+        return J(200, { ok: true, status: item.status });
+      }
+      if (method === 'POST' && action === 'delete') {
+        if (body.confirm !== true) return E(400, 'Требуется подтверждение удаления карточки');
+        if (item.status === 'available') return E(409, 'Эта карточка уже отмечена как свободный номер; её можно использовать при создании новой карточки.');
+        const connected = (db.kbUsages || []).some(edge => edge.childItemId === item.id || edge.parentItemId === item.id);
+        if (connected) return E(409, 'Карточка связана с другими изделиями. Сначала переназначьте применяемость и связи; удаление или освобождение номера заблокировано.');
+        if (!['detail', 'assembly'].includes(item.type) || !/^ЦТНД\.\d{3}\.\d{3}$/.test(item.designation || '')) {
+          return E(409, 'Вы пытаетесь удалить не последний занятый номер. Рекомендую его отметить как свободный для использования.');
+        }
+        const parts = item.designation.split('.'), group = Number(parts[1]), sequence = Number(parts[2]);
+        const control = typeof store.getKbNumberState === 'function' ? await store.getKbNumberState(item.type) : null;
+        const current = control || (db.kbCounters || {})[item.type];
+        if (!current || Number(current.group) !== group || Number(current.sequence) !== sequence) {
+          return E(409, 'Вы пытаетесь удалить не последний занятый номер. Рекомендую его отметить как свободный для использования.');
+        }
+        let previous = item.counterBefore && item.counterBefore.group != null ? item.counterBefore :
+          (sequence > 1 ? { group, sequence: sequence - 1 } : null);
+        if (!previous || Number(previous.group) % 2 !== kbGroupParity(item.type)) return E(409, 'Не удалось безопасно восстановить предыдущее состояние счётчика. Рекомендую отметить номер свободным для использования.');
+        const nextCounter = { group: Number(previous.group), sequence: Number(previous.sequence), groupIncrement: 2 };
+        if (control && typeof store.setKbNumberState === 'function') {
+          const saved = await store.setKbNumberState(item.type, { present: true, group: control.group, sequence: control.sequence, groupIncrement: 2 }, nextCounter);
+          if (!saved) return E(409, 'Счётчик одновременно изменился в другом окне. Карточка не удалена; обновите данные и попробуйте снова.');
+        }
+        const designation = item.designation;
+        db.kbItems = db.kbItems.filter(row => row.id !== item.id);
+        for (const issue of db.kbIssues || []) if (issue.itemId === item.id && !['fixed', 'rejected'].includes(issue.status)) {
+          issue.status = 'fixed'; issue.resolution = 'Карточка удалена с откатом последнего номера.'; issue.resolvedAt = Date.now(); issue.resolvedBy = me.id;
+        }
+        db.kbCounters[item.type] = Object.assign({}, db.kbCounters[item.type], nextCounter, { updatedAt: Date.now(), updatedBy: me.id });
+        kbAuditAdd(me.id, 'item-delete-last', item, { designation, group, sequence }, nextCounter, { counterRolledBack: true });
+        kbRevisionBump(); save();
+        return J(200, { ok: true, deleted: true, designation, counter: nextCounter });
+      }
       if (method === 'POST' && (action === 'archive' || action === 'restore')) {
         if (body.confirm !== true) return E(400, 'Требуется явное подтверждение действия');
         if (action === 'archive') {
+          if (item.status === 'available') return E(409, 'Свободный номер нельзя архивировать: он должен оставаться доступным для повторного использования.');
           const hasLiveChildren = (db.kbUsages || []).some(edge => edge.parentItemId === item.id && (db.kbItems.find(child => child.id === edge.childItemId) || {}).status !== 'archived');
           if (hasLiveChildren) return E(409, 'Сначала переназначьте или архивируйте дочерние карточки');
           if (item.status !== 'archived') {

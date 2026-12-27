@@ -151,6 +151,7 @@ try {
   await pause(); await pause();
   assert.ok(window.document.querySelector('[data-kb-create-main]'), 'authorized editors have a distinct create-main-product action');
   window.document.querySelector('[data-kb-create-main]').click();
+  await pause();
   assert.ok(window.document.getElementById('kb-new-designation'), 'main-product form asks for a manually entered designation');
   assert.equal(window.document.getElementById('kb-new-parents'), null, 'main-product form has no parent selector');
   assert.match(window.document.querySelector('.kb-card-editor').textContent, /корневой записью без родительских сборок/);
@@ -174,6 +175,16 @@ try {
   assert.deepEqual(copiedDriveLinks, ['https://drive.google.com/file/d/ui-main'], 'copy action copies the actual Drive share URL');
   window.document.querySelector('[data-kb-drive-share]').click(); await pause();
   assert.deepEqual(copiedDriveLinks, ['https://drive.google.com/file/d/ui-main', 'https://drive.google.com/file/d/ui-main'], 'share action falls back to copying the real link where native sharing is unavailable');
+  const editName = window.document.getElementById('kb-card-name');
+  editName.value = 'UI тест основного изделия — изменено';
+  editName.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(window.document.getElementById('kb-dirty-banner').classList.contains('hidden'), false, 'any unsaved card edit shows a visible warning in the card header');
+  window.document.querySelector('[data-kb-view="registry"]').click();
+  await pause(); await pause(); await pause();
+  assert.equal(confirmMessages.at(-1), 'В карточку внесены изменения, сохранить их?', 'leaving a dirty card asks the requested save-or-discard question');
+  assert.ok(requests.some(row => row.route === '/api/kb/items/ui-main-item' && row.options.method === 'PATCH' && row.options.body.name === 'UI тест основного изделия — изменено'), 'choosing Yes saves modified fields before navigation');
+  assert.ok(window.document.querySelector('.kb-item-complete'), 'a fully populated card is highlighted green in the register');
+  assert.match(window.document.querySelector('.kb-item-complete').textContent, /Основное изделие/);
   const countersTab = window.document.querySelector('[data-kb-view="counters"]');
   assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
   countersTab.click();
@@ -183,7 +194,8 @@ try {
   assert.match(window.document.getElementById('kb-tree').textContent, /Для этого типа в сохранённом реестре нет настроенного счётчика/);
   assert.equal(window.document.getElementById('kb-counter-group-detail').value, '1');
   assert.equal(window.document.getElementById('kb-counter-sequence-detail').value, '41');
-  assert.equal(window.document.getElementById('kb-counter-rollover-detail').value, '2');
+  assert.equal(window.document.getElementById('kb-counter-rollover-detail').value, '+2 (зафиксировано)');
+  assert.equal(window.document.getElementById('kb-counter-rollover-detail').disabled, true, 'rollover is fixed and cannot be customized from the counter form');
   window.document.querySelector('[data-kb-counter-save="detail"]').click();
   await pause(); await pause();
   const update = requests.find(row => row.route === '/api/kb/counters' && row.options.method === 'POST');
