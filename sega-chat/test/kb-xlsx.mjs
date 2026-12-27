@@ -27,7 +27,7 @@ function entriesFromZip(buf) {
 const item = {
   id: 'CTND.001.001', designation: 'ЦТНД.001.001', originalDesignation: 'ЛЭУТ.001.001',
   type: 'detail', name: '=HYPERLINK("https://example.invalid","x") & <узел>', status: 'active',
-  createdAt: 1700000000000, updatedAt: 1700000001000, sourceParent: 'ЦТНД.002.001',
+  createdAt: 1700000000000, updatedAt: 1700000001000, createdByName: 'Конструктор', sourceParent: 'ЦТНД.002.001',
   filename: 'чертёж.pdf', filenameFormula: '=VLOOKUP(A1)', driveUrl: 'https://drive.google.com/file/d/abc123',
   notes: 'строка с пробелом ', sourceRow: 17, sourceRecord: { 'Номер': 'ЦТНД.001.001' }
 };
@@ -39,7 +39,7 @@ assert.ok(entries.has('xl/workbook.xml'));
 const sheet = entries.get('xl/worksheets/sheet1.xml');
 assert.match(entries.get('xl/workbook.xml'), /sheet name="Реестр КБ"/);
 assert.match(sheet, /pane ySplit="1" topLeftCell="A2"/);
-assert.match(sheet, /autoFilter ref="A1:O2"/);
+assert.match(sheet, /autoFilter ref="A1:P2"/);
 assert.match(sheet, /<c r="A2" t="inlineStr"><is><t xml:space="preserve">ЦТНД\.001\.001/);
 assert.match(sheet, /&lt;узел&gt;/, 'XML-special characters are escaped');
 assert.match(sheet, /=HYPERLINK/, 'formula-like user input is preserved as text');

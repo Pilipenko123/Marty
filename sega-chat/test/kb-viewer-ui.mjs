@@ -81,8 +81,8 @@ window.SEGA_KB_API = async (route, options = {}) => {
   if (route === '/api/kb/issues' || route.startsWith('/api/kb/issues?')) return { issues: [{ id: 'issue-a', itemId: 'item-a', type: 'missing-parent', status: 'new', designation: 'ЦТНД.001.005', description: 'Не найдена родительская сборка' }] };
   if (route === '/api/kb/items' && options.method === 'POST') {
     const body = options.body;
-    uiMainItem = { id: 'ui-main-item', designation: body.designation, name: body.name, type: body.type, status: 'active', driveUrl: body.driveUrl, notes: body.notes, parentItemIds: [], parents: [] };
-    return { item: { id: uiMainItem.id, designation: uiMainItem.designation, name: uiMainItem.name, type: uiMainItem.type, status: uiMainItem.status, parentItemIds: [] } };
+    uiMainItem = { id: 'ui-main-item', designation: body.designation, name: body.name, type: body.type, status: 'active', driveUrl: body.driveUrl, notes: body.notes, createdByName: 'KB Test Admin', createdAt: Date.now(), parentItemIds: [], parents: [] };
+    return { item: { id: uiMainItem.id, designation: uiMainItem.designation, name: uiMainItem.name, type: uiMainItem.type, status: uiMainItem.status, createdByName: uiMainItem.createdByName, createdAt: uiMainItem.createdAt, parentItemIds: [] } };
   }
   if (route === '/api/kb/items/ui-main-item') return { item: uiMainItem, parentItemIds: [] };
   if (route === '/api/kb/items?status=all') return { persisted: true, items: uiMainItem ? [uiMainItem] : [], role, issues: [] };
@@ -167,6 +167,7 @@ try {
     driveUrl: 'https://drive.google.com/file/d/ui-main', notes: 'создано вручную', parentItemIds: []
   }, 'UI submits current card fields and an explicit empty parent list');
   assert.match(window.document.getElementById('kb-status').textContent, /Создана карточка ЦТНД\.672661\.777/);
+  assert.match(window.document.querySelector('.kb-card-creator').textContent, /KB Test Admin/, 'card detail shows the authenticated creator nickname');
   assert.equal(window.document.querySelector('.kb-drive-preview iframe').getAttribute('src'), 'https://drive.google.com/file/d/ui-main/preview', 'card offers a Drive PDF preview derived from the actual file id');
   assert.equal(window.document.querySelector('.kb-drive-actions a').getAttribute('href'), 'https://drive.google.com/file/d/ui-main', 'open action preserves the real Drive URL');
   window.document.querySelector('[data-kb-drive-copy]').click(); await pause();
@@ -228,6 +229,11 @@ try {
   assert.ok(recheckRequest, 'diagnostic statuses are applied only after explicit UI confirmation');
   assert.equal(recheckRequest.options.body.sourceHash, 'issues-hash');
   assert.equal(window.document.getElementById('kb-status').textContent, 'Статусы обновлены: 1. Все изменения записаны в журнал.');
+
+  window.document.querySelector('[data-kb-view="registry"]').click();
+  await pause(); await pause();
+  assert.match(window.document.querySelector('.kb-table thead').textContent, /Создал/, 'server register exposes a creator column');
+  assert.match(window.document.querySelector('.kb-table tbody').textContent, /KB Test Admin/, 'server register shows the creator nickname next to the decimal number');
 
   role = 'reader';
   window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
