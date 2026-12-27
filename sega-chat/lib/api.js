@@ -35,7 +35,7 @@ const { previewKbIssueRecheck, applyKbIssueRecheck, issueIsCurrentlyPresent } = 
 const MB = 1024 * 1024;
 
 /** Отметка выпуска: её видно в подвале настроек и в /api/state. */
-const BUILD = 'pkg3-167';
+const BUILD = 'pkg3-168';
 /** Предел выдачи файла через функцию (у облачной функции потолок ответа 3,5 МБ). */
 const BACKUP_DL_MAX = 3.2 * MB;
 const KB_RESTORE_MAX = 64 * MB;
@@ -874,6 +874,11 @@ function createApi(store, opts = {}) {
   function adminLogAdd(by, what) {
     db.adminLog.push({ at: Date.now(), by, what });
     if (db.adminLog.length > 500) db.adminLog.splice(0, db.adminLog.length - 500);
+  }
+  function kbCreatorName(item) {
+    if (!item) return '';
+    if (typeof item.createdByName === 'string' && item.createdByName.trim()) return item.createdByName.trim();
+    return (db.users.find(user => user.id === item.createdBy) || {}).name || '';
   }
   function kbAuditAdd(by, action, item, oldValue, newValue, details) {
     const entry = {
@@ -2475,7 +2480,7 @@ function createApi(store, opts = {}) {
         return response;
       }
       if (format === 'xlsx') {
-        const workbook = await buildRegisterWorkbook(db.kbItems || [], db.kbUsages || []);
+        const workbook = await buildRegisterWorkbook((db.kbItems || []).map(item => Object.assign({}, item, { createdByName: kbCreatorName(item) })), db.kbUsages || []);
         const response = BIN(workbook, filename + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         response.headers['Cache-Control'] = 'no-store';
         return response;
@@ -2500,13 +2505,13 @@ function createApi(store, opts = {}) {
           return Number.isFinite(numeric) && numeric > 0 ? new Date(numeric).toISOString() : String(value);
         };
         const columns = [
-          'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус',
+          'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус', 'Создал',
           'Дата создания', 'Дата изменения', 'Родительские сборки (текущие)',
           'Применяемость исходная', 'Имя файла', 'Формула файла', 'Drive URL',
           'Примечание', 'Строка источника', 'Исходная запись JSON'
         ];
         const rows = (db.kbItems || []).slice().sort((a, b) => String(a.designation || '').localeCompare(String(b.designation || ''), 'ru')).map(item => [
-          item.designation, item.originalDesignation, item.type, item.name, item.status,
+          item.designation, item.originalDesignation, item.type, item.name, item.status, kbCreatorName(item),
           date(item.createdAt), date(item.updatedAt), (parents.get(item.id) || []).sort().join(', '),
           item.sourceParent, item.filename, item.filenameFormula, item.driveUrl, item.notes,
           item.sourceRow, item.sourceRecord == null ? '' : JSON.stringify(item.sourceRecord)
@@ -2611,7 +2616,7 @@ function createApi(store, opts = {}) {
       const items = db.kbItems.filter(item => requestedStatus === 'archived' ? item.status === 'archived' : includeArchived || item.status !== 'archived').map(item => ({
         id: item.id, designation: item.designation, name: item.name, type: item.type,
         status: item.status, createdAt: item.createdAt, updatedAt: item.updatedAt,
-        filename: item.filename || '', driveUrl: item.driveUrl || '', notes: item.notes || '',
+        createdByName: kbCreatorName(item), filename: item.filename || '', driveUrl: item.driveUrl || '', notes: item.notes || '',
         parentItemIds: parentIds.get(item.id) || [],
         parents: (parentIds.get(item.id) || []).map(id => itemById.get(id)?.designation).filter(Boolean), persisted: true
       }));
@@ -2645,7 +2650,7 @@ function createApi(store, opts = {}) {
         const item = { id, designation, originalDesignation: designation, type: 'assembly', originalType: null,
           name, createdAt: now, filename: '', filenameFormula: null, driveUrl, sourceParent: '', notes,
           status: 'active', sourceRow: null, sourceRecord: null, importHash: null, importedAt: null,
-          createdBy: me.id, updatedAt: now, updatedBy: me.id };
+          createdBy: me.id, createdByName: me.name, updatedAt: now, updatedBy: me.id };
         db.kbItems.push(item);
         kbAuditAdd(me.id, 'item-create-main', item, null, { name, type: item.type, designation, parents: [] });
         kbRevisionBump(); save();
@@ -2689,7 +2694,7 @@ function createApi(store, opts = {}) {
         type, originalType: null, name, createdAt: now, filename: '', filenameFormula: null,
         driveUrl, sourceParent: parents.map(parent => parent.designation).join(', '), notes,
         status: 'active', sourceRow: null, sourceRecord: null, importHash: null,
-        importedAt: null, createdBy: me.id, updatedAt: now, updatedBy: me.id };
+        importedAt: null, createdBy: me.id, createdByName: me.name, updatedAt: now, updatedBy: me.id };
       db.kbItems.push(item);
       for (const parent of parents) db.kbUsages.push({ id: crypto.createHash('sha256').update(item.id + '\u0000' + parent.id).digest('hex'), childItemId: item.id, parentItemId: parent.id, createdAt: now, createdBy: me.id });
       const currentCounter = reservation.counter || nextKbDesignation(baseCounter, db.kbCounters.groupIncrement).counter;
@@ -2786,7 +2791,7 @@ function createApi(store, opts = {}) {
         return J(200, { item: {
           id: item.id, designation: item.designation, name: item.name, type: item.type,
           status: item.status, createdAt: item.createdAt, updatedAt: item.updatedAt,
-          filename: item.filename || '', filenameFormula: item.filenameFormula || '',
+          createdByName: kbCreatorName(item), filename: item.filename || '', filenameFormula: item.filenameFormula || '',
           driveUrl: item.driveUrl || '', notes: item.notes || '', sourceRow: item.sourceRow || null,
           sourceRecord: item.sourceRecord || null
         }, parentItemIds, persisted: true });

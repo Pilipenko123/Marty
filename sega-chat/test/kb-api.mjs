@@ -155,10 +155,24 @@ try {
   const storedMainProduct = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8')).kbItems.find(row => row.id === mainProduct.data.item.id);
   assert.equal(storedMainProduct.sourceParent, '', 'root main product is stored without a parent designation');
   assert.equal((await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: '', parentItemIds: [] } }, adminToken)).status, 400, 'invalid generator forms are rejected before a number is allocated');
-  const generated = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверочная новая деталь', parentItemIds: [rootAssembly.id] } }, adminToken);
+  const generated = await call('/api/kb/items', { method: 'POST', body: { type: 'detail', name: 'Проверочная новая деталь', parentItemIds: [rootAssembly.id], driveUrl: 'https://drive.google.com/file/d/generated-detail', notes: 'создано тестом', createdByName: 'Подмена из клиента' } }, adminToken);
   assert.equal(generated.status, 201);
   assert.equal(generated.data.item.designation, 'ЦТНД.001.041', 'generator issues the next imported CTND designation on save');
   assert.deepEqual(generated.data.item.parentItemIds, [rootAssembly.id]);
+  const generatedCard = await call('/api/kb/items/' + encodeURIComponent(generated.data.item.id), {}, adminToken);
+  assert.equal(generatedCard.data.item.createdByName, setup.data.user.name, 'generated card exposes the authenticated creator nickname');
+  assert.equal(generatedCard.data.item.driveUrl, 'https://drive.google.com/file/d/generated-detail', 'generated server record retains the drawing link');
+  assert.equal(generatedCard.data.item.notes, 'создано тестом', 'generated server record retains its note');
+  const storedGenerated = JSON.parse(fs.readFileSync(path.join(temp, 'db.json'), 'utf8')).kbItems.find(row => row.id === generated.data.item.id);
+  assert.equal(storedGenerated.createdBy, setup.data.user.id, 'creator is derived from the authenticated account, not request fields');
+  assert.equal(storedGenerated.createdByName, setup.data.user.name, 'server snapshots the authentic creator nickname');
+  const generatedCsv = await fetch(base + '/api/kb/export?format=csv', { headers: { Authorization: 'Bearer ' + adminToken } });
+  const generatedCsvText = await generatedCsv.text();
+  assert.match(generatedCsvText.split('\r\n')[0], /Создал/, 'CSV export includes the creator column');
+  assert.ok(generatedCsvText.includes(setup.data.user.name) && generatedCsvText.includes('ЦТНД.001.041'), 'CSV export records the generated decimal and creator nickname');
+  const generatedAssembly = await call('/api/kb/items', { method: 'POST', body: { type: 'assembly', name: 'Проверочная новая сборочная единица', parentItemIds: [], notes: 'сборка' } }, adminToken);
+  assert.equal(generatedAssembly.status, 201, 'server generator creates assembly units as well as details');
+  assert.equal(generatedAssembly.data.item.designation, 'ЦТНД.002.084', 'assembly gets the next number from its independent server counter');
   const counters = await call('/api/kb/counters', {}, adminToken);
   assert.equal(counters.status, 200);
   const detailCounter = counters.data.counters.find(row => row.type === 'detail');
@@ -181,7 +195,8 @@ try {
 
   const registry = await call('/api/kb/items', {}, adminToken);
   assert.equal(registry.status, 200);
-  assert.equal(registry.data.items.length, 145, 'registry endpoint serves imported, manually created main, and generated cards, including a rollover allocation');
+  assert.equal(registry.data.items.length, 146, 'registry endpoint serves imported, manually created main, generated detail and assembly cards, and a rollover allocation');
+  assert.equal(registry.data.items.find(row => row.id === generated.data.item.id).createdByName, setup.data.user.name, 'registry rows include creator nicknames');
   const detail = importedDb.kbItems.find(row => row.designation === 'ЦТНД.002.023');
   const card = await call('/api/kb/items/' + encodeURIComponent(detail.id), {}, adminToken);
   assert.equal(card.status, 200);

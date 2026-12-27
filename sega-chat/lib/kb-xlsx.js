@@ -38,13 +38,13 @@ function makeWorksheet(items, usages) {
     parents.set(edge.childItemId, list);
   }
   const columns = [
-    'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус',
+    'Обозначение', 'Исходное обозначение', 'Тип', 'Наименование', 'Статус', 'Создал',
     'Дата создания', 'Дата изменения', 'Родительские сборки (текущие)',
     'Применяемость исходная', 'Имя файла', 'Формула файла', 'Drive URL',
     'Примечание', 'Строка источника', 'Исходная запись JSON'
   ];
   const rows = [columns, ...items.slice().sort((a, b) => String(a.designation || '').localeCompare(String(b.designation || ''), 'ru')).map(item => [
-    item.designation, item.originalDesignation, item.type, item.name, item.status,
+    item.designation, item.originalDesignation, item.type, item.name, item.status, item.createdByName || '',
     dateText(item.createdAt), dateText(item.updatedAt), (parents.get(item.id) || []).sort().join(', '),
     item.sourceParent, item.filename, item.filenameFormula, item.driveUrl, item.notes,
     item.sourceRow, item.sourceRecord == null ? '' : JSON.stringify(item.sourceRecord)
