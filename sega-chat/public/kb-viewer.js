@@ -377,16 +377,36 @@
   }
   async function saveCard(id, stayOpen) {
     const body = { designation: $('kb-card-designation').value.trim(), name: $('kb-card-name').value, type: $('kb-card-type').value, driveUrl: $('kb-card-drive').value, notes: $('kb-card-notes').value };
-    const parentItemIds = [...$('kb-card-parents').selectedOptions].map(option => option.value);
+    const parentItemIds = [...$('kb-card-parents').selectedOptions].map(option => option.value).sort();
     try {
       await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id), { method: 'PATCH', body });
       await window.SEGA_KB_API('/api/kb/items/' + encodeURIComponent(id) + '/usages', { method: 'PUT', body: { parentItemIds } });
-      state.dirtyCard = false; state.cardSnapshot = null; state.cardSnapshotItemId = null;
-      await loadViewData();
-      setStatus('Карточка и связи сохранены на сервере.');
-      if (stayOpen !== false) await openCard(id, true);
-      return true;
-    } catch (error) { setStatus(error.message || 'Не удалось сохранить карточку', true); return false; }
+    } catch (error) {
+      updateCardDirty();
+      setStatus(error.message || 'Не удалось сохранить карточку', true);
+      return false;
+    }
+
+    // Mark the exact submitted form value as the new baseline only after both
+    // the card fields and its parent relations have been accepted by the API.
+    const savedValue = Object.assign({}, body, { parentItemIds });
+    state.dirtyCard = false;
+    state.cardSnapshot = JSON.stringify(savedValue);
+    state.cardSnapshotItemId = id;
+    if (state.focusedItem && state.focusedItem.id === id) {
+      state.focusedItem = Object.assign({}, state.focusedItem, savedValue);
+    }
+    updateCardDirty();
+
+    if (stayOpen !== false) {
+      try { await loadViewData(); }
+      catch (error) {
+        setStatus('Карточка сохранена, но список не удалось обновить: ' + (error.message || 'ошибка загрузки'), true);
+        return true;
+      }
+    }
+    setStatus('Карточка и связи сохранены на сервере.');
+    return true;
   }
   async function markNumberAvailable(id) {
     if (!(await confirmCardLeave())) return;
