@@ -27,7 +27,9 @@ let migrationApplied = false;
 let migrationVerified = false;
 let sourceApplied = false;
 let restoreApplied = false;
+let rejectNextUsageSave = false;
 const confirmMessages = [];
+let confirmAnswer = true;
 const currentCounters = [
   { type: 'detail', configured: true, group: 1, sequence: 41, groupIncrement: 2, nextIdentifier: 'ЦТНД.001.042', controlPresent: false,
     metadata: { group: 1, sequence: 41, groupIncrement: 2 } },
@@ -36,7 +38,7 @@ const currentCounters = [
 window.SEGA_KB_GET_ROLE = () => role;
 window.SEGA_KB_GET_UID = () => 'ui-test-admin';
 window.SEGA_KB_GET_USAGE = () => ({ percent: 5, bytes: 5120, limit: 100000 });
-window.confirm = message => { confirmMessages.push(message); return true; };
+window.confirm = message => { confirmMessages.push(message); return confirmAnswer; };
 Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copiedDriveLinks.push(text); } } });
 window.URL.createObjectURL = () => 'blob:kb-export-test';
 window.URL.revokeObjectURL = () => {};
@@ -84,7 +86,16 @@ window.SEGA_KB_API = async (route, options = {}) => {
     uiMainItem = { id: 'ui-main-item', designation: body.designation, name: body.name, type: body.type, status: 'active', driveUrl: body.driveUrl, notes: body.notes, createdByName: 'KB Test Admin', createdAt: Date.now(), parentItemIds: [], parents: [] };
     return { item: { id: uiMainItem.id, designation: uiMainItem.designation, name: uiMainItem.name, type: uiMainItem.type, status: uiMainItem.status, createdByName: uiMainItem.createdByName, createdAt: uiMainItem.createdAt, parentItemIds: [] } };
   }
-  if (route === '/api/kb/items/ui-main-item') return { item: uiMainItem, parentItemIds: [] };
+  if (route === '/api/kb/items/ui-main-item' && options.method === 'PATCH') {
+    uiMainItem = Object.assign({}, uiMainItem, options.body);
+    return { ok: true, item: uiMainItem };
+  }
+  if (route === '/api/kb/items/ui-main-item/usages' && options.method === 'PUT') {
+    if (rejectNextUsageSave) { rejectNextUsageSave = false; throw new Error('test: связь не сохранена'); }
+    uiMainItem.parentItemIds = [...options.body.parentItemIds];
+    return { ok: true };
+  }
+  if (route === '/api/kb/items/ui-main-item') return { item: uiMainItem, parentItemIds: uiMainItem.parentItemIds || [] };
   if (route === '/api/kb/items?status=all') return { persisted: true, items: uiMainItem ? [uiMainItem] : [], role, issues: [] };
   if (route.startsWith('/api/kb/items')) return { persisted: true, items: [], role, issues: [] };
   throw new Error('Unexpected UI API request: ' + route + ' ' + (options.method || 'GET'));
@@ -183,8 +194,36 @@ try {
   await pause(); await pause(); await pause();
   assert.equal(confirmMessages.at(-1), 'В карточку внесены изменения, сохранить их?', 'leaving a dirty card asks the requested save-or-discard question');
   assert.ok(requests.some(row => row.route === '/api/kb/items/ui-main-item' && row.options.method === 'PATCH' && row.options.body.name === 'UI тест основного изделия — изменено'), 'choosing Yes saves modified fields before navigation');
+  assert.equal(uiMainItem.name, 'UI тест основного изделия — изменено', 'confirmed save persists the edited field in the API fixture before navigation');
   assert.ok(window.document.querySelector('.kb-item-complete'), 'a fully populated card is highlighted green in the register');
   assert.match(window.document.querySelector('.kb-item-complete').textContent, /Основное изделие/);
+
+  window.document.querySelector('[data-kb-card="ui-main-item"]').click();
+  await pause(); await pause();
+  const directEditName = window.document.getElementById('kb-card-name');
+  directEditName.value = 'Изменение через кнопку сохранить';
+  directEditName.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(window.document.getElementById('kb-dirty-banner').classList.contains('hidden'), false, 'editing again shows the dirty warning');
+  window.document.querySelector('[data-kb-save-card]').click();
+  await pause(); await pause(); await pause();
+  assert.equal(uiMainItem.name, 'Изменение через кнопку сохранить', 'explicit Save persists the updated field');
+  assert.equal(window.document.getElementById('kb-dirty-banner').classList.contains('hidden'), true, 'successful explicit Save immediately clears the dirty warning');
+  assert.equal(window.document.getElementById('kb-status').textContent, 'Карточка и связи сохранены на сервере.');
+
+  const notes = window.document.getElementById('kb-card-notes');
+  notes.value = 'Связь должна пройти с повторной попытки';
+  notes.dispatchEvent(new window.Event('input', { bubbles: true }));
+  rejectNextUsageSave = true;
+  window.document.querySelector('[data-kb-view="issues"]').click();
+  await pause(); await pause(); await pause();
+  assert.ok(window.document.querySelector('.kb-card-editor'), 'failed save keeps the user in the card instead of navigating away');
+  assert.equal(window.document.getElementById('kb-dirty-banner').classList.contains('hidden'), false, 'failed save keeps the unsaved warning visible');
+  assert.match(window.document.getElementById('kb-status').textContent, /test: связь не сохранена/);
+  window.document.querySelector('[data-kb-view="issues"]').click();
+  await pause(); await pause(); await pause();
+  assert.equal(uiMainItem.notes, 'Связь должна пройти с повторной попытки', 'retry after an API error saves the edited fields');
+  assert.ok(window.document.querySelector('.kb-issue-cards'), 'navigation proceeds after retry succeeds');
+
   const countersTab = window.document.querySelector('[data-kb-view="counters"]');
   assert.equal(countersTab.classList.contains('hidden'), false, 'admin sees the counter settings tab');
   countersTab.click();
