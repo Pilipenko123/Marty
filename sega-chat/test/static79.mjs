@@ -26,6 +26,7 @@ ok(ct('/music-paste.js') === 'text/javascript; charset=utf-8', 'модуль р�
 ok(ct('/app.js') === 'text/javascript; charset=utf-8', 'app.js отдаётся как text/javascript');
 ok(ct('/sw.js') === 'text/javascript; charset=utf-8', 'sw.js отдаётся как text/javascript');
 ok(ct('/styles.css') === 'text/css; charset=utf-8', 'styles.css отдаётся как text/css');
+ok(ct('/kb-mobile.css') === 'text/css; charset=utf-8', 'mobile KB stylesheet is served as text/css');
 ok(ct('/index.html') === 'text/html; charset=utf-8', 'страница отдаётся как text/html');
 ok(ct('/img/coins-map4.jpg') === 'image/jpeg', 'вторая карта .jpg тоже image/jpeg');
 

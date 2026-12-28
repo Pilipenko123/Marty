@@ -7,6 +7,13 @@ import { JSDOM } from 'jsdom';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
 const styles = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
+const kbMobileStyles = fs.readFileSync(path.join(ROOT, 'public/kb-mobile.css'), 'utf8');
+assert.match(html, /<link rel="stylesheet" href="kb-mobile\.css">/, 'KB mobile overrides are loaded in the page');
+assert.match(kbMobileStyles, /\.kb-header\s*\{[^}]*padding:\s*8px 52px/, 'phone header reserves visible space for the close button');
+assert.match(kbMobileStyles, /\.kb-head-actions\s*\{[^}]*overflow-x:\s*auto/, 'admin tools remain reachable by horizontal swipe on a phone');
+assert.match(kbMobileStyles, /\.kb-views\s*\{[^}]*display:\s*flex[^}]*overflow-x:\s*auto/, 'KB sections become a horizontally scrollable mobile tab row');
+assert.match(kbMobileStyles, /\.kb-search\s*\{[^}]*height:\s*44px[^}]*font-size:\s*16px/, 'mobile search is easy to tap and avoids iOS input zoom');
+assert.match(kbMobileStyles, /\.kb-node-row\s*\{[^}]*min-height:\s*44px/, 'structure rows meet a comfortable mobile touch target');
 assert.match(styles, /\.rail-bottom\{[^}]*display:grid;grid-template-columns:minmax\(0,1fr\) 42px/,
   'chat rail footer uses a grid so the KB action cannot crush the server-memory meter');
 assert.match(styles, /\.rail-bottom \.memory\{[^}]*grid-column:1;grid-row:1/,
@@ -112,6 +119,16 @@ try {
   assert.match(window.document.getElementById('kb-status').textContent, /выбирать файл не нужно/);
   assert.match(window.document.getElementById('kb-import-trigger').textContent, /свой JSON-файл/);
   assert.match(window.document.getElementById('kb-import-trigger').title, /Не нужно выбирать файл/);
+  const kbSearch = window.document.getElementById('kb-search');
+  kbSearch.value = '672661';
+  kbSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /Найдено карточек: 1/);
+  assert.match(window.document.getElementById('kb-tree').textContent, /Тестовое изделие/);
+  kbSearch.value = '';
+  kbSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await pause();
+  assert.match(window.document.getElementById('kb-tree').textContent, /Структура изделий UZNTECH|Основные изделия/);
   const sourceBootstrapButton = window.document.getElementById('kb-source-import-trigger');
   assert.equal(sourceBootstrapButton.classList.contains('hidden'), false, 'admin sees a one-time bootstrap action using the built-in project source');
   sourceBootstrapButton.click();
