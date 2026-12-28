@@ -1,15 +1,60 @@
+/* KB header tools: admin/editor actions live behind a compact gear button. */
+.kb-tools { position: relative; z-index: 120; flex: 0 0 auto; }
+.kb-tools > summary {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid #d7e0ef;
+  border-radius: 10px;
+  background: #f3f6fb;
+  color: #315eaa;
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.kb-tools > summary::-webkit-details-marker { display: none; }
+.kb-tools > summary:hover, .kb-tools[open] > summary { background: #eaf0fa; border-color: #aebfe0; }
+.kb-tools > summary:focus-visible { outline: 3px solid #5282df66; outline-offset: 2px; }
+.kb-tools-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 120;
+  display: grid;
+  gap: 6px;
+  width: min(290px, calc(100vw - 20px));
+  max-height: min(72vh, 560px);
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid #d9e1ed;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 14px 38px #10214038;
+  overscroll-behavior: contain;
+}
+.kb-tools-menu .kb-button { width: 100%; min-height: 42px; text-align: left; white-space: normal; }
+:root[data-theme="dark"] .kb-tools > summary { background: #202736; border-color: #3c485e; color: #a9c5fb; }
+:root[data-theme="dark"] .kb-tools > summary:hover, :root[data-theme="dark"] .kb-tools[open] > summary { background: #27354e; border-color: #52688f; }
+:root[data-theme="dark"] .kb-tools-menu { background: #1c2230; border-color: #394356; box-shadow: 0 14px 38px #0008; }
+
 /* Mobile-first KB workspace ergonomics. Loaded after kb-rbac.css so these
    responsive overrides apply to every KB view, including the structure tree. */
 @media (max-width: 700px) {
   .kb-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 42px 36px;
+    grid-template-rows: auto auto;
     position: relative;
     height: auto;
     min-height: 58px;
-    padding: 8px 52px 8px 10px;
-    gap: 7px;
-    justify-content: flex-start;
+    padding: 7px 10px 6px;
+    gap: 4px 6px;
+    align-items: center;
   }
-  .kb-brand { flex: 0 0 auto; min-width: 0; gap: 7px; }
+  .kb-brand { grid-column: 1; grid-row: 1; min-width: 0; gap: 7px; }
   .kb-brand > div { min-width: 0; }
   .kb-brand strong { font-size: 14px; }
   .kb-brand small {
@@ -21,29 +66,29 @@
     font-size: 8px;
   }
   .kb-head-actions {
-    flex: 1 1 0;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
     min-width: 0;
     max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: visible;
     flex-wrap: nowrap;
     justify-content: flex-start;
-    gap: 5px;
-    padding: 1px 0 3px;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: thin;
+    padding: 0;
   }
-  .kb-head-actions > .kb-button { flex: 0 0 auto; min-height: 38px; white-space: nowrap; }
-  .kb-head-actions > #kb-close {
-    position: absolute;
-    top: 9px;
-    right: 9px;
+  .kb-header-usage { flex: 0 1 180px; width: 180px; max-width: 100%; min-width: 0; }
+  .kb-tools { grid-column: 2; grid-row: 1; position: static; }
+  .kb-tools > summary { width: 40px; height: 40px; }
+  .kb-tools-menu { top: calc(100% + 6px); right: 10px; width: min(290px, calc(100vw - 20px)); }
+  .kb-header > #kb-close {
+    position: static;
+    grid-column: 3;
+    grid-row: 1;
     flex: 0 0 36px;
     width: 36px;
     height: 36px;
     background: #f1f4f8;
   }
-  .kb-header-usage { flex: 0 0 96px; width: 96px; min-width: 96px; }
 
   .kb-body {
     min-height: 0;

@@ -539,11 +539,14 @@
     $('kb-source-import-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     $('kb-migration-trigger').classList.toggle('hidden', window.SEGA_KB_GET_ROLE() !== 'admin');
     state.role = window.SEGA_KB_GET_ROLE();
+    $('kb-tools').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
+    $('kb-tools').open = false;
     updateExportVisibility(state.role);
     $('kb-tree').innerHTML = '<div class="kb-empty">Проверяю доступ и загружаю структуру…</div>';
     try {
       const payload = await window.SEGA_KB_API('/api/kb/seed');
       state.role = payload.role;
+      $('kb-tools').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
       state.importApplied = payload.importStatus === 'applied';
       updateExportVisibility(state.role);
       $('kb-source-import-trigger').classList.toggle('hidden', state.role !== 'admin' || state.importApplied);
@@ -813,6 +816,8 @@ state.pendingWorkbook = null; state.pendingSource = false; state.pendingPreviewH
   document.addEventListener('DOMContentLoaded', () => {
     $('btn-kb-open').addEventListener('click', open);
     $('kb-close').addEventListener('click', close);
+    $('kb-tools-menu').addEventListener('click', event => { if (event.target.closest('button')) $('kb-tools').open = false; });
+    document.addEventListener('click', event => { if (!$('kb-tools').contains(event.target)) $('kb-tools').open = false; });
     window.addEventListener('beforeunload', event => { if (!state.dirtyCard) return; event.preventDefault(); event.returnValue = 'В карточку внесены изменения, сохраните их.'; });
     $('kb-access-open').addEventListener('click', async () => { if (await confirmCardLeave()) openAccess(); });
     $('kb-access-close').addEventListener('click', () => $('kb-access-dialog').classList.add('hidden'));
@@ -873,6 +878,8 @@ state.pendingWorkbook = null; state.pendingSource = false; state.pendingPreviewH
     window.addEventListener('sega:kb-role', event => {
       state.role = event.detail || null;
       updateExportVisibility(state.role);
+      $('kb-tools').classList.toggle('hidden', !['admin', 'editor'].includes(state.role));
+      if (!['admin', 'editor'].includes(state.role)) $('kb-tools').open = false;
       $('btn-kb-open').classList.toggle('hidden', !state.role);
       $('kb-access-open').classList.toggle('hidden', state.role !== 'admin');
       $('kb-restore-trigger').classList.toggle('hidden', state.role !== 'admin');

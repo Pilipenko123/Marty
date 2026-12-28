@@ -9,8 +9,9 @@ const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
 const styles = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
 const kbMobileStyles = fs.readFileSync(path.join(ROOT, 'public/kb-mobile.css'), 'utf8');
 assert.match(html, /<link rel="stylesheet" href="kb-mobile\.css">/, 'KB mobile overrides are loaded in the page');
-assert.match(kbMobileStyles, /\.kb-header\s*\{[^}]*padding:\s*8px 52px/, 'phone header reserves visible space for the close button');
-assert.match(kbMobileStyles, /\.kb-head-actions\s*\{[^}]*overflow-x:\s*auto/, 'admin tools remain reachable by horizontal swipe on a phone');
+assert.match(html, /<details id="kb-tools" class="kb-tools hidden"><summary[^>]*aria-label="Инструменты КБ"/, 'header actions are grouped behind an accessible gear control');
+assert.match(kbMobileStyles, /\.kb-tools-menu\s*\{[^}]*position:\s*absolute/, 'gear menu overlays the workspace instead of taking header width');
+assert.match(kbMobileStyles, /\.kb-header\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 42px 36px/, 'phone header has dedicated grid slots for gear and close controls');
 assert.match(kbMobileStyles, /\.kb-views\s*\{[^}]*display:\s*flex[^}]*overflow-x:\s*auto/, 'KB sections become a horizontally scrollable mobile tab row');
 assert.match(kbMobileStyles, /\.kb-search\s*\{[^}]*height:\s*44px[^}]*font-size:\s*16px/, 'mobile search is easy to tap and avoids iOS input zoom');
 assert.match(kbMobileStyles, /\.kb-node-row\s*\{[^}]*min-height:\s*44px/, 'structure rows meet a comfortable mobile touch target');
@@ -115,6 +116,15 @@ try {
   window.document.getElementById('btn-kb-open').click();
   await pause(); await pause();
   assert.equal(window.document.getElementById('kb-workspace').classList.contains('hidden'), false, 'authorized user can open the KB workspace');
+  const kbTools = window.document.getElementById('kb-tools');
+  assert.equal(kbTools.classList.contains('hidden'), false, 'admin sees the compact KB tools gear');
+  for (const id of ['kb-access-open', 'kb-import-trigger', 'kb-migration-trigger', 'kb-export-json', 'kb-export-csv', 'kb-export-xlsx', 'kb-restore-trigger']) {
+    assert.equal(window.document.getElementById('kb-tools-menu').contains(window.document.getElementById(id)), true, id + ' is inside the gear menu');
+  }
+  kbTools.querySelector('summary').click();
+  assert.equal(kbTools.open, true, 'gear opens the collapsible actions menu');
+  kbTools.querySelector('summary').click();
+  assert.equal(kbTools.open, false, 'gear closes the collapsible actions menu');
   assert.match(window.document.getElementById('kb-status').textContent, /Ознакомительный просмотр/);
   assert.match(window.document.getElementById('kb-status').textContent, /выбирать файл не нужно/);
   assert.match(window.document.getElementById('kb-import-trigger').textContent, /свой JSON-файл/);
@@ -306,6 +316,7 @@ try {
   role = 'reader';
   window.dispatchEvent(new window.CustomEvent('sega:kb-role', { detail: role }));
   assert.equal(countersTab.classList.contains('hidden'), true, 'counter settings tab is hidden after role downgrade');
+  assert.equal(kbTools.classList.contains('hidden'), true, 'reader no longer sees the administrator/editor gear');
   assert.equal(jsonExportButton.classList.contains('hidden'), true, 'reader does not see the full backup action');
   assert.equal(restoreTrigger.classList.contains('hidden'), true, 'reader does not see the full backup restore action');
   assert.equal(csvExportButton.classList.contains('hidden'), true, 'reader does not see the CSV export action');
